@@ -1,8 +1,13 @@
 //! Allow desktop shortcuts and wake-word scripts to control the running companion.
+//!
+//! All `control` actions are **IPC only** — the CLI never executes desktop actions
+//! in-process. `say` injects a voice-final into the companion; `doctor` asks the
+//! companion to report AX / screen-recording trust from *inside* the app process.
 use super::{Input, send};
 use anyhow::{bail, Context, Result};
 use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn socket_path() -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
@@ -31,6 +36,26 @@ fn socket_path() -> Result<PathBuf> {
     }
 }
 
+fn doctor_reply_path() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = buadive_core::paths::config_root().join("BUADive-Computer");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir.join("control-doctor-reply.sock"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR").context("Missing XDG_RUNTIME_DIR")?,
+        );
+        Ok(dir.join("buadive-doctor-reply.sock"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        anyhow::bail!("Control doctor is only available on Linux and macOS")
+    }
+}
+
 pub fn control(action: &str) -> Result<()> {
     UnixDatagram::unbound()?
         .send_to(action.as_bytes(), socket_path()?)
@@ -55,6 +80,96 @@ pub fn control_say(text: &str) -> Result<()> {
         .send_to(&buf, socket_path()?)
         .context("Start the BUA Dive companion first")?;
     Ok(())
+}
+
+/// Ask the companion for in-process trust status; also report CLI-side trust.
+///
+/// Protocol: CLI binds a reply socket, sends `doctor\n<reply_path>`, companion
+/// replies with one UTF-8 JSON object. Desktop actions are never run in the CLI.
+pub fn control_doctor() -> Result<String> {
+    let reply_path = doctor_reply_path()?;
+    let _ = std::fs::remove_file(&reply_path);
+    let reply = UnixDatagram::bind(&reply_path)
+        .with_context(|| format!("bind doctor reply socket {}", reply_path.display()))?;
+    #[cfg(unix)]
+    {
+        let _ = std::fs::set_permissions(&reply_path, std::fs::Permissions::from_mode(0o600));
+    }
+    reply
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .context("set doctor reply timeout")?;
+
+    let mut req = Vec::from(b"doctor\n".as_slice());
+    req.extend_from_slice(reply_path.to_string_lossy().as_bytes());
+    UnixDatagram::unbound()?
+        .send_to(&req, socket_path()?)
+        .context("Start the BUA Dive companion first (control doctor)")?;
+
+    let mut buf = [0u8; 8192];
+    let n = reply
+        .recv(&mut buf)
+        .context("Timed out waiting for companion doctor reply — is BUA Dive.app running?")?;
+    let _ = std::fs::remove_file(&reply_path);
+    let app_json = String::from_utf8_lossy(&buf[..n]).into_owned();
+
+    let cli_ax = cli_ax_trusted();
+    let cli_screen = cli_screen_trusted();
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".into());
+
+    Ok(format!(
+        "{{\n  \"cli\": {{\n    \"exe\": {exe},\n    \"pid\": {pid},\n    \"ax_trusted\": {cli_ax},\n    \"screen_recording_trusted\": {cli_screen}\n  }},\n  \"app\": {app_json}\n}}",
+        exe = serde_json::to_string(&exe).unwrap_or_else(|_| format!("\"{exe}\"")),
+        pid = std::process::id(),
+        cli_ax = cli_ax,
+        cli_screen = cli_screen,
+        app_json = app_json.trim(),
+    ))
+}
+
+fn cli_ax_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        buadive_uia::ax::trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+fn cli_screen_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        buadive_cursor::can_record_screen()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+fn companion_doctor_payload() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".into());
+    #[cfg(target_os = "macos")]
+    let ax = buadive_uia::ax::trusted();
+    #[cfg(not(target_os = "macos"))]
+    let ax = true;
+    #[cfg(target_os = "macos")]
+    let screen = buadive_cursor::can_record_screen();
+    #[cfg(not(target_os = "macos"))]
+    let screen = true;
+    serde_json::json!({
+        "exe": exe,
+        "pid": std::process::id(),
+        "ax_trusted": ax,
+        "screen_recording_trusted": screen,
+        "note": "control say/IPC only — desktop actions run in this companion process",
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -94,6 +209,14 @@ pub(super) fn listen() -> Result<()> {
                 if let Some(text) = msg.strip_prefix(b"say\n") {
                     let text = String::from_utf8_lossy(text).into_owned();
                     send(Input::Say(text));
+                    continue;
+                }
+                if let Some(reply_path) = msg.strip_prefix(b"doctor\n") {
+                    let reply_path = String::from_utf8_lossy(reply_path);
+                    let payload = companion_doctor_payload();
+                    if let Ok(sock) = UnixDatagram::unbound() {
+                        let _ = sock.send_to(payload.as_bytes(), reply_path.as_ref());
+                    }
                     continue;
                 }
                 match msg {

@@ -4307,6 +4307,38 @@ impl AgentHarness {
                             TraceEvent::new(step, TraceEventKind::ModelThought, "Plan Thought", th),
                         );
                     }
+                    // Never accept "success" / done that claims Accessibility/permission is
+                    // missing when this run executed zero desktop actions — that is a model
+                    // hallucination (or a hard AX failure that must surface as failure).
+                    let summary_low = summary.to_ascii_lowercase();
+                    let permissionish = summary_low.contains("accessibility permission")
+                        || summary_low.contains("permission required")
+                        || summary_low.contains("permission is off")
+                        || (summary_low.contains("accessibility")
+                            && summary_low.contains("system settings"));
+                    if permissionish && steps_taken == 0 && last_action_report.is_empty() {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded(
+                                "rejected done — permission claim with zero actions",
+                            );
+                        }
+                        if !crate::utterance_gate::accessibility_permission_missing() {
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
+                                continue;
+                            }
+                            final_success = false;
+                            final_summary = format!(
+                                "Model claimed a permission blocker with no actions (Accessibility is granted). Original: {summary}"
+                            );
+                            break;
+                        }
+                        final_success = false;
+                        final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                        break;
+                    }
                     // Reject empty/ellipsis placeholder done responses (e.g. model echoing "...")
                     // so they NEVER pollute session history or skip requested actions!
                     if is_placeholder_done(&summary) {

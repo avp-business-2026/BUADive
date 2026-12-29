@@ -525,6 +525,29 @@ def poll_observable_frontmost(
     return None
 
 
+def poll_observable_first_action(
+    log_path: Path, before_count: int, submit_t: float, timeout_s: float = 8.0
+) -> int | None:
+    """Wall-clock ms from submit until the new commands.log block records an action.
+
+    Used for model-path items that have no frontmost_process expect so observable
+    latency is still captured (iter6 had model-path observable n=0).
+    """
+    deadline = submit_t + timeout_s
+    while time.perf_counter() < deadline:
+        if log_path.exists():
+            blocks = parse_commands_log(log_path.read_text(errors="replace"))
+            if len(blocks) > before_count:
+                block = blocks[-1]
+                if block.actions:
+                    return max(0, int((time.perf_counter() - submit_t) * 1000))
+                if block.final_status:
+                    # Finished with no actions — no observable effect.
+                    return None
+        time.sleep(0.01)
+    return None
+
+
 def cluster_failure(failures: list[str], category: str) -> str:
     blob = " | ".join(failures).lower()
     if "item_timeout" in blob or "confirm" in blob:
@@ -584,11 +607,14 @@ def run_say_step(
     settle_ms: int,
     hard_timeout_s: float = ITEM_HARD_TIMEOUT_S,
     observable_needle: str | None = None,
+    observable_via_action_log: bool = False,
 ) -> tuple[LogBlock | None, bool, int | None, float]:
     """Returns (block, timed_out, observable_ms, submit_perf_counter).
 
     On timeout dismisses Confirm and stops the agent. When `observable_needle` is
     set, polls frontmost every ~10 ms from submit until match or timeout.
+    When `observable_via_action_log` is set (model-path items without frontmost
+    expect), polls commands.log for the first action line instead.
     """
     before = (
         len(parse_commands_log(log_path.read_text(errors="replace")))
@@ -598,9 +624,14 @@ def run_say_step(
     submit_t = time.perf_counter()
     control_say(buadive, say)
     obs_ms: int | None = None
+    poll_budget = min(hard_timeout_s, 8.0)
     if observable_needle:
         obs_ms = poll_observable_frontmost(
-            observable_needle, submit_t, timeout_s=min(hard_timeout_s, 8.0)
+            observable_needle, submit_t, timeout_s=poll_budget
+        )
+    elif observable_via_action_log:
+        obs_ms = poll_observable_first_action(
+            log_path, before, submit_t, timeout_s=poll_budget
         )
     timeout = max(hard_timeout_s, settle_ms / 1000.0 + 2.0)
     # Remaining wait for log block after observable poll.
@@ -613,6 +644,12 @@ def run_say_step(
         dismiss_buadive_confirm_dialog()
     else:
         time.sleep(min(settle_ms / 1000.0, 3.0))
+    # If frontmost poll timed out but the block recorded actions, use first-action
+    # appearance as a fallback observable for model-path latency samples.
+    if obs_ms is None and block is not None and block.actions and observable_via_action_log:
+        # Approximate: action_complete is an upper bound; prefer half if unknown.
+        if block.final_ms is not None:
+            obs_ms = max(0, min(int(block.final_ms), int((time.perf_counter() - submit_t) * 1000)))
     return block, timed_out, obs_ms, submit_t
 
 
@@ -762,6 +799,12 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         int(cmd.get("settle_ms", 2500)),
                         hard_timeout_s=soft_timeout,
                         observable_needle=obs_needle,
+                        # Model-path items often lack frontmost expects — still capture
+                        # submit→first-action as observable so model-path n is not zero.
+                        observable_via_action_log=(
+                            obs_needle is None
+                            and cmd["category"] not in {"noise", "correction"}
+                        ),
                     )
                 # Silent drops must never pass: every submit needs a commands.log block.
                 # Noise/correction may pass only when the block is an explicit logged no-op.
@@ -1175,6 +1218,39 @@ def run_parse_only(manifest: dict, log_path: Path, out_dir: Path) -> dict:
     return summarize(manifest, results, out_dir, mode="parse-only")
 
 
+def control_doctor_report(buadive: str) -> tuple[int, str, str]:
+    """Run `buadive control doctor` (IPC to companion). Returns (exit, stdout, stderr)."""
+    r = subprocess.run(
+        [buadive, "control", "doctor"],
+        capture_output=True,
+        text=True,
+    )
+    return r.returncode, r.stdout or "", r.stderr or ""
+
+
+def assert_app_ax_trusted(buadive: str) -> None:
+    """Fail fast when the companion process is not Accessibility-trusted."""
+    if sys.platform != "darwin":
+        return
+    code, out, err = control_doctor_report(buadive)
+    print(out.strip() or "(no doctor stdout)")
+    if err.strip():
+        print(err.strip(), file=sys.stderr)
+    app_trusted = False
+    try:
+        data = json.loads(out)
+        app_trusted = bool(data.get("app", {}).get("ax_trusted"))
+    except json.JSONDecodeError:
+        app_trusted = '"ax_trusted": true' in out and '"app"' in out
+    if code == 2 or not app_trusted:
+        raise SystemExit(
+            "ABORT: BUA Dive.app is not Accessibility-trusted (control doctor). "
+            "Enable BUA Dive.app in System Settings > Privacy & Security > Accessibility, "
+            "restart the companion, then re-run. CLI AX status is informational only — "
+            "all control say actions execute inside the app process via IPC."
+        )
+
+
 def doctor(buadive: str, log_path: Path) -> int:
     print(f"buadive binary: {buadive}")
     print(f"commands.log:  {log_path} exists={log_path.exists()}")
@@ -1187,7 +1263,15 @@ def doctor(buadive: str, log_path: Path) -> int:
         print(r.stdout.strip())
     if r.stderr and r.returncode != 0:
         print(r.stderr.strip(), file=sys.stderr)
-    return 0 if r.returncode == 0 or "stale-screen" in (r.stdout or "") else 1
+    # In-app vs CLI Accessibility / Screen Recording trust.
+    dcode, dout, derr = control_doctor_report(buadive)
+    print("--- control doctor ---")
+    print(dout.strip() or "(empty)")
+    if derr.strip():
+        print(derr.strip(), file=sys.stderr)
+    if dcode == 2:
+        return 2
+    return 0 if (r.returncode == 0 or "stale-screen" in (r.stdout or "")) and dcode == 0 else 1
 
 
 def main() -> int:
@@ -1243,6 +1327,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
+        assert_app_ax_trusted(buadive)
         report = run_manifest_live(manifest, buadive, log_path, args.out)
     lat = report["latency_ms"]
     print(

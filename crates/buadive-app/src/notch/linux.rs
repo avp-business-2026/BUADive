@@ -3,7 +3,7 @@ mod control;
 use super::*;
 use crate::companion::CompanionState;
 use buadive_cursor::panel::Panel;
-pub use control::{control, control_say};
+pub use control::{control, control_doctor, control_say};
 use parking_lot::Mutex;
 use rune::{AppHandle, Shortcut, ShortcutId, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};

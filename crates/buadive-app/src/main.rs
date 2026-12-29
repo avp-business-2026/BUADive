@@ -53,7 +53,7 @@ enum Commands {
     /// Control the running companion (Linux / macOS). Wake-word scripts use `listen`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Control {
-        /// Action: toggle-mic | listen | lens | stop | bench | say
+        /// Action: toggle-mic | listen | lens | stop | bench | doctor | say
         action: String,
         /// For `say`, the spoken-style transcript (joined). Other actions ignore this.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -273,9 +273,33 @@ fn main() -> Result<()> {
                 let _ = notch::control("bench");
                 Ok(())
             }
+            "doctor" => {
+                let report = notch::control_doctor()?;
+                println!("{report}");
+                // Exit 2 when the companion process itself is not AX-trusted.
+                if report.contains("\"ax_trusted\": false")
+                    && report.contains("\"app\":")
+                {
+                    // Parse roughly: app.ax_trusted false is the hard fail for verify.
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&report) {
+                        let app_ok = v
+                            .pointer("/app/ax_trusted")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false);
+                        if !app_ok {
+                            eprintln!(
+                                "ABORT: BUA Dive.app process is not Accessibility-trusted. \
+Enable BUA Dive.app in System Settings > Privacy & Security > Accessibility, then restart the companion."
+                            );
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                Ok(())
+            }
             "toggle-mic" | "listen" | "lens" | "stop" | "resume" => notch::control(&action),
             other => anyhow::bail!(
-                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|bench|say)"
+                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|bench|doctor|say)"
             ),
         },
         Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),

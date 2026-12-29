@@ -11,7 +11,7 @@ use std::ptr::NonNull;
 
 pub type Element = CFRetained<AXUIElement>;
 
-pub const ACCESS_HELP: &str = "Accessibility permission is off. Open System Settings > Privacy & Security > Accessibility, enable the app running BUA Dive (your terminal when started from one), then restart it.";
+pub const ACCESS_HELP: &str = "Accessibility permission is off. Open System Settings > Privacy & Security > Accessibility, enable BUA Dive.app (the signed companion — not Terminal/iTerm unless you launched the unsigned binary from there), then restart BUA Dive.";
 
 /// A hung app may not hold the worker longer than this per call.
 const CALL_TIMEOUT_SECS: f32 = 0.45;

@@ -28,6 +28,8 @@ only Calculator/TextEdit/Preview/… — never Notes/Mail/personal-data apps (ha
 `denied_apps` fail-fast), never a global Bypass. Typing uses `/tmp` TextEdit
 scratch only. Ignored noise/correction must log `final: ignored (noise|…)`.
 Alert volume muted for the run; System Settings quit after Settings items.
+Harness runs `buadive control doctor` first and aborts if the companion process
+is not Accessibility-trusted (CLI trust is informational — actions are IPC-only).
 Per-item hard timeout
 defaults to 20s and still emits an incremental `verify-report.json`.
 

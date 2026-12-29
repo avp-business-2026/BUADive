@@ -27,7 +27,7 @@ mod platform;
 #[cfg(unix)]
 pub use platform::attach;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use platform::{control, control_say};
+pub use platform::{control, control_doctor, control_say};
 pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 

@@ -2832,13 +2832,72 @@
         {
           "type": "log_action_tool_any",
           "tools": ["hotkey"]
+        },
+        {
+          "type": "log_not_contains",
+          "contains": "ignored (correction)"
         }
       ],
       "setup": [
         {"say": "Open Google Chrome", "settle_ms": 3000},
         {"say": "Open a new tab to example.com", "settle_ms": 3500}
       ],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}],
+      "notes": "Must be browser Back (cmd+[), never ignored (correction)"
+    },
+    {
+      "id": "nav-go-back-one-page",
+      "say": "Go back one page",
+      "category": "browser",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        },
+        {
+          "type": "log_not_contains",
+          "contains": "ignored (correction)"
+        }
+      ],
+      "setup": [
+        {"say": "Open Google Chrome", "settle_ms": 3000}
+      ],
       "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "nav-go-back-in-safari",
+      "say": "Go back a page in Safari",
+      "category": "browser",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        },
+        {
+          "type": "log_not_contains",
+          "contains": "ignored (correction)"
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}]
+    },
+    {
+      "id": "close-chrome-quit-local",
+      "say": "Close Google Chrome",
+      "category": "close_quit",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["quit_app", "window_control", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Google Chrome", "settle_ms": 3000}]
     },
     {
       "id": "model-textedit-select-all",

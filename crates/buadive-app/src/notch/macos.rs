@@ -13,7 +13,7 @@ use rune::{AppHandle, Shortcut, ShortcutId, Tray, TrayEvent, TrayIcon, TrayItem,
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-pub use control::{control, control_say};
+pub use control::{control, control_doctor, control_say};
 
 pub(super) use buadive_cursor::panel::escape_down;
 

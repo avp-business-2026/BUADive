@@ -555,13 +555,39 @@ impl ToolExecutor {
                                 || w.process_name.to_ascii_lowercase().contains(&target_low))
                     });
                     if let Some(win) = matched_win {
-                        manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
-                        self.memory
-                            .record_visit(None, &win.title, &win.title, &win.process_name);
-                        summary = format!("Focused {}", short_label(&win.title, 22));
-                        output = format!("Focused already-open window \"{}\"", win.title);
-                        need_dom_refresh = true;
-                        settle_ms = 45;
+                        match manage_window_hwnd(win.hwnd, WindowAction::Focus) {
+                            Ok(()) => {
+                                self.memory.record_visit(
+                                    None,
+                                    &win.title,
+                                    &win.title,
+                                    &win.process_name,
+                                );
+                                summary = format!("Focused {}", short_label(&win.title, 22));
+                                output = format!("Focused already-open window \"{}\"", win.title);
+                                need_dom_refresh = true;
+                                settle_ms = 45;
+                            }
+                            Err(err)
+                                if fallback_app.is_some()
+                                    && crate::utterance_gate::looks_like_accessibility_error(
+                                        &err.to_string(),
+                                    ) =>
+                            {
+                                // AX focus failed — activate via open -a / launch instead of aborting.
+                                let app = fallback_app.expect("checked is_some");
+                                summary = format!("Opening {}", short_label(app, 22));
+                                output = format!(
+                                    "AX focus failed for '{}'; {}; {}",
+                                    raw_target,
+                                    err,
+                                    self.apps.launch_app(app, None)?
+                                );
+                                need_dom_refresh = true;
+                                settle_ms = 85;
+                            }
+                            Err(err) => return Err(err),
+                        }
                     } else if let Some(url) = fallback_url {
                         #[cfg(target_os = "linux")]
                         { opened_fallback = true; }
@@ -2878,7 +2904,8 @@ fn is_reuse_window_app(app_low: &str) -> bool {
     // instead of shelling `open -a` again (which can spawn another Chrome window).
     [
         "blender", "spotify", "discord", "slack", "obsidian", "notion", "figma", "dia", "chrome",
-        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs", "safari",
+        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs", "safari", "music",
+        "calculator", "textedit", "preview", "clock", "chess", "dictionary", "stickies",
     ]
     .iter()
     .any(|k| {

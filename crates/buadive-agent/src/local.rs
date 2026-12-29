@@ -328,6 +328,34 @@ fn switch_target_action(
         return None;
     }
 
+    // Desktop Focus/Switch: prefer open_app (`open -a`) so activate works even when
+    // AX window focus is unavailable; browser/site targets still use switch_tab.
+    if site_url.is_none() {
+        if let Some(app) = desktop_app {
+            let app_key = match app {
+                "calculator" | "calc" => {
+                    if cfg!(target_os = "macos") {
+                        "Calculator"
+                    } else {
+                        "calculator"
+                    }
+                }
+                "notepad" => {
+                    if cfg!(target_os = "macos") {
+                        "TextEdit"
+                    } else {
+                        "notepad"
+                    }
+                }
+                other => other,
+            };
+            return Some(("open_app", json!({"app": app_key})));
+        }
+        if let Some(app) = catalog_app {
+            return Some(("open_app", json!({"app": app})));
+        }
+    }
+
     let mut payload = serde_json::Map::new();
     payload.insert("target".into(), json!(target));
     if let Some(app) = desktop_app {
@@ -676,7 +704,10 @@ fn instant_quit_app(
         .or_else(|| cmd.strip_prefix("force-quit "))
         .or_else(|| cmd.strip_prefix("forcequit "))
         .or_else(|| cmd.strip_prefix("exit "))
-        .or_else(|| cmd.strip_prefix("exit the "))?;
+        .or_else(|| cmd.strip_prefix("exit the "))
+        // "Close Google Chrome" → quit_app (not tab close; those keep "tab" in the phrase).
+        .or_else(|| cmd.strip_prefix("close "))
+        .or_else(|| cmd.strip_prefix("close the "))?;
     let name = name
         .strip_prefix("a ")
         .or_else(|| name.strip_prefix("an "))
@@ -684,7 +715,13 @@ fn instant_quit_app(
         .unwrap_or(name)
         .trim()
         .trim_end_matches(['.', '!', '?']);
-    if name.is_empty() || name.contains(" tab") || name == "tab" {
+    if name.is_empty()
+        || name.contains(" tab")
+        || name == "tab"
+        || name == "window"
+        || name == "this"
+        || name == "that"
+    {
         return None;
     }
     // Map known aliases the same way open does.
@@ -796,6 +833,12 @@ pub fn is_single_tab_close_goal(goal: &str) -> bool {
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
 /// window, and volume/media hotkeys.
 fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
+    // "Go back one page in Chrome" / "go back a page" → browser history Back (not a correction).
+    if crate::utterance_gate::is_navigation_go_back(cmd)
+        && !cmd.to_ascii_lowercase().contains("go back to ")
+    {
+        return Some(("hotkey", json!({"keys": BACK})));
+    }
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": BACK}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": FORWARD}))),
@@ -1850,15 +1893,27 @@ mod tests {
     fn focus_app_is_local_activate() {
         let focus = super::launch_with_catalog_state("Focus Calculator", true, None)
             .expect("Focus Calculator");
-        assert_eq!(focus.0, "switch_tab");
-        assert_eq!(focus.1["target"], "calculator");
+        assert_eq!(focus.0, "open_app");
+        let focus_app = focus.1["app"].as_str().unwrap_or("");
         assert!(
-            focus.1.get("fallback_app").is_some(),
-            "Focus Calculator should activate Calculator locally"
+            focus_app.eq_ignore_ascii_case("calculator"),
+            "Focus Calculator app={focus_app}"
         );
         let sw = super::launch_with_catalog_state("Switch to TextEdit", true, None)
             .expect("Switch to TextEdit");
-        assert_eq!(sw.0, "switch_tab");
+        assert_eq!(sw.0, "open_app");
+        assert_eq!(sw.1["app"], "TextEdit");
+    }
+
+    #[test]
+    fn go_back_one_page_is_local_hotkey_not_ignored() {
+        let back = super::launch_with_catalog_state("Go back one page in Chrome", true, None)
+            .expect("go back one page");
+        assert_eq!(back.0, "hotkey");
+        let close = super::launch_with_catalog_state("Close Google Chrome", true, None)
+            .expect("Close Google Chrome");
+        assert_eq!(close.0, "quit_app");
+        assert_eq!(close.1["app"], "Google Chrome");
     }
 
     #[test]

@@ -190,8 +190,55 @@ pub fn correction_has_replacement_goal(text: &str) -> bool {
     .any(|p| low.contains(p))
 }
 
+/// Browser/history back with a target — not a corrective protest.
+/// Examples: "go back", "go back one page", "go back one page in Chrome", "navigate back".
+pub fn is_navigation_go_back(text: &str) -> bool {
+    let low = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', ','])
+        .to_ascii_lowercase()
+        .replace('’', "'");
+    let low = low
+        .strip_prefix("please ")
+        .or_else(|| low.strip_prefix("can you "))
+        .or_else(|| low.strip_prefix("could you "))
+        .unwrap_or(low.as_str())
+        .trim();
+    if matches!(
+        low,
+        "go back"
+            | "navigate back"
+            | "go backwards"
+            | "previous page"
+            | "back one page"
+            | "back a page"
+    ) {
+        return true;
+    }
+    if let Some(rest) = low.strip_prefix("go back ") {
+        // "go back to <app>" is switch_tab (also not a correction protest).
+        if rest.starts_with("to ") {
+            return true;
+        }
+        return [
+            "page", "tab", "chrome", "safari", "firefox", "browser", "history", "site",
+            "one", "a ", "the ",
+        ]
+        .iter()
+        .any(|p| rest.contains(p));
+    }
+    if low.starts_with("navigate back") {
+        return true;
+    }
+    false
+}
+
 /// Correction / cancel prefixes that must not keep executing the previous plan.
 pub fn is_correction_prefix(text: &str) -> bool {
+    // Browser back / "go back one page in Chrome" is navigation, not a protest.
+    if is_navigation_go_back(text) {
+        return false;
+    }
     let mut low = text
         .trim()
         .trim_end_matches(['.', '!', '?', ','])
@@ -216,7 +263,6 @@ pub fn is_correction_prefix(text: &str) -> bool {
             | "never mind"
             | "nevermind"
             | "scratch that"
-            | "go back"
             | "cancel"
             | "abort"
     ) || [
@@ -229,7 +275,6 @@ pub fn is_correction_prefix(text: &str) -> bool {
         "do not ",
         "wait ",
         "wait,",
-        "go back ",
         "never mind",
         "nevermind",
         "scratch that",
@@ -631,7 +676,6 @@ mod tests {
             "don't",
             "wait",
             "not that",
-            "go back to Chrome",
         ] {
             assert!(is_correction_prefix(t), "{t}");
         }
@@ -640,6 +684,24 @@ mod tests {
         assert!(!correction_has_replacement_goal("No, not set."));
         assert!(correction_has_replacement_goal("No, can you open music?"));
         assert!(correction_has_replacement_goal("No, go back to Google Chrome."));
+    }
+
+    #[test]
+    fn go_back_with_target_is_navigation_not_correction() {
+        for t in [
+            "Go back",
+            "go back one page",
+            "Go back one page in Chrome",
+            "go back a page in Safari",
+            "navigate back",
+            "go back to Chrome",
+        ] {
+            assert!(is_navigation_go_back(t), "{t}");
+            assert!(!is_correction_prefix(t), "{t} must not be a correction");
+        }
+        // Protest that happens to mention going back still corrects.
+        assert!(is_correction_prefix("No, go back."));
+        assert!(is_correction_prefix("No, go back to Chrome."));
     }
 
     #[test]
