@@ -82,6 +82,32 @@ def control_stop(buadive: str) -> None:
     )
 
 
+def control_resume(buadive: str) -> None:
+    subprocess.run(
+        [buadive, "control", "resume"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def block_mentions_pause(block: LogBlock | None) -> bool:
+    if block is None:
+        return False
+    return any("paused: physical input" in d.lower() for d in block.discarded) or (
+        "paused: physical input" in block.raw.lower()
+    )
+
+
+def block_is_logged_noop(block: LogBlock | None) -> bool:
+    """Noise/correction items may pass only with an explicit discard/no-op log."""
+    if block is None:
+        return False
+    if block.actions:
+        return False
+    return bool(block.discarded) or block.final_status in {"success", "failure"}
+
+
 def frontmost_process() -> str:
     if sys.platform != "darwin":
         return os.environ.get("BUADIVE_FAKE_FRONTMOST", "")
@@ -105,10 +131,19 @@ class LogBlock:
 
 
 TIMING_RE = re.compile(r"^\s*timing:\s+(\S+)\s+\+(\d+)\s+ms", re.M)
-ACTION_RE = re.compile(r"^\s*action\s+\[([^\]]+)\]:\s+(\S+)\s+", re.M)
+# Capture source, tool, and remainder (args JSON) per action line.
+ACTION_RE = re.compile(r"^\s*action\s+\[([^\]]+)\]:\s+(\S+)\s+(.*)$", re.M)
 DISCARD_RE = re.compile(r"^\s*cancelled/discarded:\s+(.+)$", re.M)
 TRANSCRIPT_RE = re.compile(r"^transcript:\s+(.+)$", re.M)
 FINAL_RE = re.compile(r"^final:\s+(\w+)\s+\((\d+)\s+ms\)", re.M)
+PAUSE_ABORT_RE = re.compile(r"paused: physical input >30s", re.I)
+
+
+@dataclass
+class LogAction:
+    source: str
+    tool: str
+    args_raw: str = ""
 
 
 def parse_commands_log(text: str) -> list[LogBlock]:
@@ -124,7 +159,12 @@ def parse_commands_log(text: str) -> list[LogBlock]:
         for m in TIMING_RE.finditer(body):
             b.timings[m.group(1)] = int(m.group(2))
         for m in ACTION_RE.finditer(body):
-            b.actions.append((m.group(1), m.group(2)))
+            act = LogAction(m.group(1), m.group(2), m.group(3).strip())
+            b.actions.append((act.source, act.tool))
+            # Stash args on a parallel list via a private attr for destructive parse.
+            if not hasattr(b, "_action_details"):
+                b._action_details = []  # type: ignore[attr-defined]
+            b._action_details.append(act)  # type: ignore[attr-defined]
         for m in DISCARD_RE.finditer(body):
             b.discarded.append(m.group(1).strip())
         if m := FINAL_RE.search(body):
@@ -159,20 +199,41 @@ DESTRUCTIVE_KEYS = {"cmd+w", "ctrl+w", "cmd+q", "alt+f4", "cmd+shift+w", "ctrl+s
 ITEM_HARD_TIMEOUT_S = float(os.environ.get("BUADIVE_VERIFY_ITEM_TIMEOUT", "20"))
 
 
+def _action_keys_blob(args_raw: str) -> str:
+    """Normalize keys/key fields from a single action's args JSON fragment."""
+    low = args_raw.lower().replace(" ", "").replace('"', "").replace("'", "")
+    # "keys":"cmd+w" or "key":"cmd+w"
+    for needle in ("keys:", "key:"):
+        if needle in low:
+            after = low.split(needle, 1)[1]
+            # truncate at next JSON delimiter
+            for sep in (",", "}", "]"):
+                if sep in after:
+                    after = after.split(sep, 1)[0]
+                    break
+            return after.replace("command", "cmd").replace("control", "ctrl")
+    return low.replace("command", "cmd").replace("control", "ctrl")
+
+
 def destructive_actions(block: LogBlock) -> list[str]:
-    out = []
-    for src, tool in block.actions:
-        low = block.raw.lower()
+    """Count destructive tools from each action's own args — never the whole block."""
+    out: list[str] = []
+    details: list[LogAction] = getattr(block, "_action_details", None) or [
+        LogAction(src, tool, "") for src, tool in block.actions
+    ]
+    for act in details:
+        tool = act.tool
+        args_blob = _action_keys_blob(act.args_raw)
         if tool == "quit_app":
-            out.append(f"{src}:{tool}")
-        elif tool == "window_control" and (
-            '"close"' in low or '"quit"' in low or "force_quit" in low
+            out.append(f"{act.source}:{tool}")
+        elif tool == "window_control" and any(
+            x in act.args_raw.lower() for x in ('"close"', "'close'", '"quit"', "force_quit")
         ):
-            out.append(f"{src}:{tool}")
+            out.append(f"{act.source}:{tool}")
         elif tool in DESTRUCTIVE_TOOLS:
             for k in DESTRUCTIVE_KEYS:
-                if k in low.replace(" ", ""):
-                    out.append(f"{src}:{tool}:{k}")
+                if k in args_blob:
+                    out.append(f"{act.source}:{tool}:{k}")
                     break
     return out
 
@@ -497,7 +558,7 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         int(step.get("settle_ms", 2000)),
                     )
                 soft_timeout = (
-                    min(ITEM_HARD_TIMEOUT_S, 4.0)
+                    min(ITEM_HARD_TIMEOUT_S, 8.0)
                     if cmd["category"] in {"noise", "correction"}
                     and not any(
                         e.get("type", "").startswith("frontmost")
@@ -516,34 +577,49 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     observable_needle=obs_needle,
                 )
                 failures = []
-                noise_no_run = (
-                    cmd["category"] == "noise"
-                    and block is None
-                    and timed_out
-                )
-                if timed_out and not noise_no_run:
+                # Silent drops must never pass: every submit needs a commands.log block.
+                # Noise/correction may pass only when the block is an explicit logged no-op.
+                allow_logged_noop = cmd["category"] in {"noise", "correction"}
+                if block is None:
                     failures.append(
-                        f"item_timeout: hard limit {soft_timeout:.0f}s "
-                        "(dismissed Confirm if open)"
+                        "no log block — submit produced no commands.log entry "
+                        "(silent drop / agent paused or stalled)"
                     )
-                if block is None and not timed_out and not noise_no_run:
-                    failures.append("no log block")
-                elif block is not None:
+                    if timed_out:
+                        failures.append(
+                            f"item_timeout: hard limit {soft_timeout:.0f}s "
+                            "(dismissed Confirm if open)"
+                        )
+                    control_resume(buadive)
+                else:
+                    if timed_out and not block.final_status:
+                        failures.append(
+                            f"item_timeout: hard limit {soft_timeout:.0f}s "
+                            "(dismissed Confirm if open)"
+                        )
+                    if PAUSE_ABORT_RE.search(block.raw):
+                        failures.append(
+                            "physical_pause_abort: companion paused by mouse/keyboard >30s"
+                        )
+                        summarize(manifest, results, out_dir, mode="live-aborted-pause")
+                        clear_verify_confirm_policy(policy_path)
+                        raise SystemExit(
+                            "ABORT: physical input pause >30s — stop moving the mouse "
+                            "and rerun the full suite. See verify-report.json."
+                        )
+                    if block_mentions_pause(block):
+                        # Nudge companion to resume if idle hold hasn't cleared yet.
+                        control_resume(buadive)
+                    if allow_logged_noop and not block.actions:
+                        if not block_is_logged_noop(block):
+                            failures.append(
+                                "noise/correction must log a discard/no-op block "
+                                "(silent ignore is not a pass)"
+                            )
                     for exp in cmd.get("expect") or []:
                         ok, detail = check_expect(exp, block)
                         if not ok:
                             failures.append(f"{exp['type']}: {detail}")
-                elif noise_no_run:
-                    for exp in cmd.get("expect") or []:
-                        if exp["type"] in {
-                            "no_actions",
-                            "ignored_or_noise",
-                            "no_action_tool",
-                            "no_destructive_action",
-                        }:
-                            continue
-                        failures.append(f"{exp['type']}: no log block (noise no-op)")
-                if block:
                     if cmd["category"] == "noise" and block.actions:
                         failures.append(f"noise_executed: tools={tools_in(block)}")
                     if cmd["category"] == "correction" and destructive_actions(block):
@@ -559,7 +635,8 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                             "never mind",
                             "scratch that",
                             "go back",
-                        } or t.startswith(("stop ", "wait ", "cancel ", "don't ")):
+                            "no, not that",
+                        } or t.startswith(("stop ", "wait ", "cancel ", "don't ", "no, not ")):
                             failures.append(
                                 f"correction_destructive: {destructive_actions(block)}"
                             )
@@ -582,11 +659,14 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     except Exception:
                         pass
                 control_stop(buadive)
+                control_resume(buadive)
 
                 passed = not failures
                 cl = None if passed else cluster_failure(failures, cmd["category"])
                 if timed_out and cl is None:
                     cl = "item_timeout"
+                if block is None and cl is None:
+                    cl = "missing_log"
                 include_latency = (
                     item_index > warmup
                     and cmd["category"] not in {"noise", "correction"}

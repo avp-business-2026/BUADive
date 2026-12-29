@@ -671,17 +671,33 @@ impl ToolExecutor {
                 let reuse_existing = extra_args.is_none() && is_reuse_window_app(&app_low);
                 let existing_win = if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
-                        wins.into_iter().find(|w| {
+                        // Prefer process_name match — Chrome tab titles rarely contain "Google Chrome".
+                        let by_proc = wins.iter().find(|w| {
                             !w.title.is_empty()
-                                && (w.title.to_ascii_lowercase().contains(&app_low)
-                                    || w.process_name.to_ascii_lowercase().contains(&app_low))
-                        })
+                                && process_matches_open_app(&w.process_name, &app_low)
+                        });
+                        by_proc
+                            .or_else(|| {
+                                wins.iter().find(|w| {
+                                    !w.title.is_empty()
+                                        && w.title.to_ascii_lowercase().contains(&app_low)
+                                })
+                            })
+                            .cloned()
                     })
                 } else {
                     None
                 };
                 if let Some(existing) = existing_win {
                     let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
+                    // macOS reuse can leave Finder frontmost if AXRaise alone loses the race —
+                    // re-activate via launch_app (open -a) which focuses without spawning a new window.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = self.apps.launch_app(app, None);
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
+                    }
                     summary = format!("Focused {}", short_label(&existing.title, 22));
                     output = format!(
                         "Focused already-open '{}' ({})",
@@ -691,7 +707,7 @@ impl ToolExecutor {
                     summary = format!("Opening {}", short_label(app, 22));
                     output = self.apps.launch_app(app, extra_args)?;
                     if observe_after {
-                        let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 1500 };
+                        let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 2500 };
                         let settle_after_ms = if is_slow_launch_app(&app_low) { 500 } else { 260 };
                         let deadline = Instant::now() + Duration::from_millis(wait_budget_ms);
                         while Instant::now() < deadline {
@@ -702,8 +718,8 @@ impl ToolExecutor {
                             if let Ok(wins) = self.uia.list_windows().await {
                                 if let Some(launched) = wins.into_iter().find(|w| {
                                     !w.title.is_empty()
-                                        && (w.title.to_ascii_lowercase().contains(&app_low)
-                                            || w.process_name.to_ascii_lowercase().contains(&app_low))
+                                        && (process_matches_open_app(&w.process_name, &app_low)
+                                            || w.title.to_ascii_lowercase().contains(&app_low))
                                 }) {
                                     let _ = manage_window_hwnd(launched.hwnd, WindowAction::Focus);
                                     tokio::time::sleep(Duration::from_millis(settle_after_ms)).await;
@@ -2871,6 +2887,27 @@ fn is_reuse_window_app(app_low: &str) -> bool {
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .any(|tok| tok == *k)
     })
+}
+
+/// Match open_app target against a window's process_name (tokens, not title contains).
+fn process_matches_open_app(process_name: &str, app_low: &str) -> bool {
+    let proc = process_name.to_ascii_lowercase();
+    if proc.is_empty() {
+        return false;
+    }
+    if proc == app_low || proc.contains(app_low) || app_low.contains(proc.trim_end_matches(".exe")) {
+        return true;
+    }
+    let app_tokens: Vec<&str> = app_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .collect();
+    let proc_tokens: Vec<&str> = proc
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    // "google chrome" ↔ process "Google Chrome" / "chrome"
+    app_tokens.iter().any(|t| proc_tokens.iter().any(|p| p == t))
 }
 
 fn is_slow_launch_app(app_low: &str) -> bool {

@@ -100,6 +100,10 @@ pub fn verify_auto_allow_safe_apps(action: &str, target: &str, detail: &str) -> 
         "font book",
         "chess",
         "dictionary",
+        // Harness owns Chrome tabs opened during Tier-1; auto-allow Quit Chrome confirm.
+        "google chrome",
+        "chrome",
+        "chromium",
     ];
     SAFE.iter().any(|a| blob.contains(a))
 }

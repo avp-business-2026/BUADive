@@ -646,7 +646,8 @@ impl AgentHarness {
         let mut recovery_note = String::new();
         let mut needs_visual_verify = false;
         let mut verify_passes = 0usize;
-        const MAX_VISUAL_VERIFY_PASSES: usize = 2;
+        // Cap visual verify turns — each pass is a full model round-trip (~1–3s).
+        const MAX_VISUAL_VERIFY_PASSES: usize = 1;
         let mut final_success = false;
         let mut final_quiet = false;
         #[cfg(target_os = "linux")]
@@ -1462,6 +1463,9 @@ impl AgentHarness {
                         self.hub.request_cancel();
                         let _ = emergency_release_all_inputs();
                         final_summary = "Cancelled by user.".into();
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("correction/cancel — no actions");
+                        }
                         break;
                     }
                     ControllerDecision::AnswerStatus => {
@@ -1476,6 +1480,9 @@ impl AgentHarness {
                     ControllerDecision::Clarify { message } => {
                         final_success = true;
                         final_summary = message.clone();
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("correction/cancel — no actions");
+                        }
                         self.traces.push_event(
                             &run_id,
                             TraceEvent::new(
@@ -1931,12 +1938,10 @@ impl AgentHarness {
                     }
                     // Pause BEFORE commit so open_app isn't stamped then skipped and
                     // later rejected as a semantic duplicate (pause-after-commit-drops-open_app).
-                    if buadive_cursor::physical_input_pause_active() {
-                        if let Some(log) = cmd_log.as_mut() {
-                            log.discarded("paused — physical user input wins");
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                        continue;
+                    if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                        final_success = false;
+                        final_summary = msg;
+                        break 'planning;
                     }
                     if buadive_cursor::escape_double_tap_stop() {
                         buadive_cursor::clear_escape_double_tap();
@@ -3746,12 +3751,12 @@ impl AgentHarness {
                         {
                             continue;
                         }
-                        if buadive_cursor::physical_input_pause_active() {
-                            if let Some(log) = cmd_log.as_mut() {
-                                log.discarded("paused — physical user input wins");
-                            }
-                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                            continue;
+                        if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                            final_summary = msg;
+                            let _ = emergency_release_all_inputs();
+                            exec_gate.on_cancel();
+                            self.hub.request_cancel();
+                            break None;
                         }
                         if buadive_cursor::escape_double_tap_stop() {
                             buadive_cursor::clear_escape_double_tap();
@@ -4885,12 +4890,10 @@ impl AgentHarness {
                                 .as_ref()
                                 .filter(|t| t.valid)
                                 .map(|t| t.to_window_binding());
-                            if buadive_cursor::physical_input_pause_active() {
-                                if let Some(log) = cmd_log.as_mut() {
-                                    log.discarded("paused — physical user input wins");
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                                continue;
+                            if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                                final_summary = msg;
+                                aborted = true;
+                                break;
                             }
                             if buadive_cursor::escape_double_tap_stop() {
                                 buadive_cursor::clear_escape_double_tap();
@@ -6462,6 +6465,40 @@ fn is_explicit_correction(text: &str) -> bool {
     .iter()
     .any(|p| lower.starts_with(p))
         || matches!(lower.as_str(), "stop" | "no" | "don't" | "dont" | "not all tabs")
+}
+
+/// Wait out physical-input pause (auto-resumes after idle). Logs pause/resume once.
+/// Returns Err when paused continuously longer than `max_total_ms` (harness abort).
+async fn wait_out_physical_pause(
+    cmd_log: &mut Option<buadive_core::CommandLogEntry>,
+    max_total_ms: u64,
+) -> Result<(), String> {
+    if !buadive_cursor::physical_input_pause_active() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut logged = false;
+    while buadive_cursor::physical_input_pause_active() {
+        if buadive_cursor::take_physical_pause_started() || !logged {
+            if let Some(log) = cmd_log.as_mut() {
+                log.discarded("paused: physical input");
+            }
+            logged = true;
+        }
+        if started.elapsed().as_millis() as u64 >= max_total_ms {
+            if let Some(log) = cmd_log.as_mut() {
+                log.discarded("paused: physical input >30s — aborting");
+            }
+            return Err("Paused by physical input for >30s — aborting run.".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if logged {
+        if let Some(log) = cmd_log.as_mut() {
+            log.discarded("resumed: physical input idle");
+        }
+    }
+    Ok(())
 }
 
 /// Remap close-all / quit hotkeys to a single-tab close when the goal is clearly one tab.

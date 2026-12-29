@@ -62,6 +62,14 @@ fn command(goal: &str) -> String {
             "actually",
             "wait no",
             "wait",
+            // Correction lead-ins so "No, open Music instead" → open Music locally.
+            "no, not that,",
+            "no not that,",
+            "no,",
+            "no ",
+            "nope,",
+            "nope ",
+            "instead,",
             "how can you",
             "again you",
             "can you",
@@ -78,6 +86,12 @@ fn command(goal: &str) -> String {
         }
         if rest == before {
             break;
+        }
+    }
+    // Trailing politeness / correction tails so local matchers fire.
+    for suffix in [" please", " thanks", " thank you", " instead", " instead please"] {
+        if let Some(stripped) = rest.strip_suffix(suffix) {
+            rest = stripped.trim_end_matches([' ', ',', '.', '!']);
         }
     }
     // Collapse any lingering pause punctuation right after the launch verb (e.g. "open? docs")
@@ -985,6 +999,69 @@ fn text_has_trailing_conjunction(goal: &str) -> bool {
     .any(|suffix| low.ends_with(suffix))
 }
 
+/// Finalized `"Type hello world"` / `"Type testing 123"` → type into the focused field (no model).
+fn instant_type_text(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let text = ["type ", "write ", "enter "]
+        .iter()
+        .find_map(|p| cmd.strip_prefix(p))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())?;
+    // Multi-clause typing needs the planner ("type X and click Y").
+    if text.contains(" and ") || text.contains(" then ") || text.contains(" into ") {
+        return None;
+    }
+    // Reject bare verbs / tiny fragments.
+    if text.split_whitespace().count() < 1 || text.len() < 2 {
+        return None;
+    }
+    Some(LocalLaunch {
+        tool: "type_text",
+        args: json!({"text": text}),
+        has_trailing_clause: false,
+    })
+}
+
+/// `"Open a new tab to example.com"` → open_url (local), avoiding an empty model turn.
+fn instant_new_tab_url(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    for prefix in [
+        "open a new tab to ",
+        "open new tab to ",
+        "new tab to ",
+        "open a tab to ",
+        "open tab to ",
+    ] {
+        if let Some(rest) = cmd.strip_prefix(prefix) {
+            let host = rest
+                .trim()
+                .trim_end_matches(['/', ' '])
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            if host.is_empty() || host.contains(' ') {
+                return None;
+            }
+            let url = if host.contains("://") {
+                host.to_string()
+            } else {
+                format!("https://{host}")
+            };
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": url}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    None
+}
+
 /// Dispatches unambiguous launches immediately — including mid-sentence prefixes like
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
@@ -998,6 +1075,12 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     }
     if let Some(special) = direct_folder_or_web_search(&input.text, input.is_final) {
         return Some(special);
+    }
+    if let Some(typed) = instant_type_text(&input.text, input.is_final) {
+        return Some(typed);
+    }
+    if let Some(tab) = instant_new_tab_url(&input.text, input.is_final) {
+        return Some(tab);
     }
     if let Some((tool, args)) = launch_with_catalog_state(&input.text, input.is_final, apps) {
         // Only treat a partial as "more speech coming" when the text itself looks unfinished
@@ -1516,6 +1599,64 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_hello_world_is_local_type_text() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Type hello world", 3),
+            None,
+        )
+        .expect("Type hello world must be local type_text");
+        assert_eq!(launch.tool, "type_text");
+        assert_eq!(launch.args["text"], "hello world");
+        let launch2 = early_launch(
+            &buadive_core::SteerEvent::voice_final("Type testing 123", 3),
+            None,
+        )
+        .expect("Type testing 123");
+        assert_eq!(launch2.args["text"], "testing 123");
+    }
+
+    #[test]
+    fn open_new_tab_to_example_is_local_open_url() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open a new tab to example.com", 5),
+            None,
+        )
+        .expect("new tab to example.com must be local");
+        assert_eq!(launch.tool, "open_url");
+        assert!(
+            launch.args["url"]
+                .as_str()
+                .unwrap_or("")
+                .contains("example.com"),
+            "{:?}",
+            launch.args
+        );
+    }
+
+    #[test]
+    fn correction_open_music_instead_is_local_open_app() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("No, open Music instead", 4),
+            None,
+        )
+        .expect("No, open Music instead must local-open Music");
+        assert_eq!(launch.tool, "open_app");
+        assert_eq!(launch.args["app"], "Music");
+    }
+
+    #[test]
+    fn close_this_tab_please_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Close this tab please", 4),
+            None,
+        )
+        .expect("Close this tab please must be local");
+        assert_eq!(launch.tool, "hotkey");
+        let keys = launch.args["keys"].as_str().unwrap_or("");
+        assert!(keys == "cmd+w" || keys == "ctrl+w", "{keys}");
+    }
 
     #[test]
     fn open_system_settings_is_local_open_app() {

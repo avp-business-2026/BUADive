@@ -16,6 +16,9 @@ drive macOS Accessibility / GUI.
    (`open -a "BUA Dive"` or the packaged app).
 4. Prefer a warm xAI session (`grok-4.20-non-reasoning`) so first samples are not
    cold-start dominated; the harness still drops the first 3 items from latency.
+5. **Do not touch the mouse/keyboard** during a full run — physical motion pauses
+   the agent; the harness aborts if pause lasts &gt;30 s. Use `buadive control resume`
+   if you bumped the desk and the companion looks stuck.
 
 ## One-liner (copy/paste)
 

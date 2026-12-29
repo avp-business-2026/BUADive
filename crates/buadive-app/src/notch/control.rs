@@ -101,6 +101,10 @@ pub(super) fn listen() -> Result<()> {
                     b"listen" => send(Input::Listen),
                     b"lens" => send(Input::Lens),
                     b"stop" => send(Input::Stop),
+                    b"resume" => {
+                        // Clear physical-input pause so verify harness can continue after a bump.
+                        buadive_cursor::clear_physical_pause();
+                    }
                     b"bench" => {
                         // Companion-side: ensure frame ring is sampling for latency work.
                         buadive_cursor::ensure_frame_ring_running();

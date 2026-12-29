@@ -36,7 +36,7 @@ pub use frame_ring::{ensure_frame_ring_running, FrameRing, RingFrame};
 pub use user_input_wins::{
     clear_escape_double_tap, clear_physical_pause, escape_double_tap_stop, is_synthetic_activity_active,
     mark_synthetic_activity, note_escape_edge, note_physical_input, physical_input_pause_active,
-    poll_cursor_as_physical,
+    physical_pause_remaining_ms, poll_cursor_as_physical, take_physical_pause_started,
 };
 pub use input::{
     catmull_rom_resample, compute_eased_relative_steps, compute_relative_drag_steps,

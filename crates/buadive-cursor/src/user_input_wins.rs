@@ -16,7 +16,10 @@ static ESC_DOUBLE_STOP: AtomicBool = AtomicBool::new(false);
 static SYNTHETIC_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 const ESC_DOUBLE_WINDOW_MS: u64 = 1000;
-const PHYSICAL_PAUSE_HOLD_MS: u64 = 450;
+/// Idle hold after last physical motion before auto-resume (Skydive-style).
+const PHYSICAL_PAUSE_HOLD_MS: u64 = 800;
+/// First edge when pause becomes active (for one-shot logging).
+static PHYSICAL_PAUSE_EDGE: AtomicBool = AtomicBool::new(false);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -40,14 +43,22 @@ pub fn note_physical_input() {
     if is_synthetic_activity_active() || crate::input::is_synthetic_pointer_active() {
         return;
     }
-    PHYSICAL_PAUSE.store(true, Ordering::Release);
+    let was = PHYSICAL_PAUSE.swap(true, Ordering::AcqRel);
+    if !was {
+        PHYSICAL_PAUSE_EDGE.store(true, Ordering::Release);
+    }
     PHYSICAL_PAUSE_UNTIL_MS.store(
         now_ms().saturating_add(PHYSICAL_PAUSE_HOLD_MS),
         Ordering::Release,
     );
 }
 
-/// True while the agent should yield to the user.
+/// Consume a one-shot edge when physical pause just became active (for `paused: physical input` logs).
+pub fn take_physical_pause_started() -> bool {
+    PHYSICAL_PAUSE_EDGE.swap(false, Ordering::AcqRel)
+}
+
+/// True while the agent should yield to the user. Auto-clears after idle hold.
 pub fn physical_input_pause_active() -> bool {
     if !PHYSICAL_PAUSE.load(Ordering::Acquire) {
         return false;
@@ -55,6 +66,7 @@ pub fn physical_input_pause_active() -> bool {
     let until = PHYSICAL_PAUSE_UNTIL_MS.load(Ordering::Acquire);
     if now_ms() >= until {
         PHYSICAL_PAUSE.store(false, Ordering::Release);
+        PHYSICAL_PAUSE_EDGE.store(false, Ordering::Release);
         return false;
     }
     true
@@ -63,6 +75,16 @@ pub fn physical_input_pause_active() -> bool {
 pub fn clear_physical_pause() {
     PHYSICAL_PAUSE.store(false, Ordering::Release);
     PHYSICAL_PAUSE_UNTIL_MS.store(0, Ordering::Release);
+    PHYSICAL_PAUSE_EDGE.store(false, Ordering::Release);
+}
+
+/// Milliseconds remaining on the current physical-pause hold (0 if inactive).
+pub fn physical_pause_remaining_ms() -> u64 {
+    if !PHYSICAL_PAUSE.load(Ordering::Acquire) {
+        return 0;
+    }
+    let until = PHYSICAL_PAUSE_UNTIL_MS.load(Ordering::Acquire);
+    until.saturating_sub(now_ms())
 }
 
 /// Feed Esc key state. Counts **rising edges** only (false→true), so a held Esc polled every

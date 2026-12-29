@@ -707,9 +707,13 @@ pub fn manage_window_hwnd(hwnd: isize, action: WindowAction) -> Result<()> {
         ax::set_flag(&ax::app(pid), "AXFrontmost", true);
     }
     // Activation is asynchronous, and input sent too early lands in the previous app.
-    let until = Instant::now() + Duration::from_millis(400);
+    // Chrome reuse especially needs longer than 400 ms when Finder was frontmost.
+    let until = Instant::now() + Duration::from_millis(900);
     while crate::screenshot::foreground_hwnd() != Some(hwnd) && Instant::now() < until {
-        pause(10);
+        pause(15);
+        if let Some(pid) = buadive_uia::window_pid(hwnd) {
+            ax::set_flag(&ax::app(pid), "AXFrontmost", true);
+        }
     }
     Ok(())
 }

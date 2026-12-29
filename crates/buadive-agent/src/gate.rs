@@ -189,14 +189,19 @@ pub fn semantic_action_fingerprint(tool: &str, args: &Value) -> Option<String> {
             .or_else(|| args.get("title"))
             .and_then(|v| v.as_str())
             .map(|a| format!("focus_window:{}", normalize_target_name(a))),
-        "hotkey" => args.get("keys").and_then(|v| v.as_str()).and_then(|keys| {
-            let norm = normalize_hotkey(keys);
-            if is_once_per_run_hotkey(&norm) {
-                Some(format!("hotkey:{norm}"))
-            } else {
-                None
-            }
-        }),
+        "hotkey" | "press" | "press_key" | "keypress" | "key" => args
+            .get("keys")
+            .or_else(|| args.get("key"))
+            .and_then(|v| v.as_str())
+            .and_then(|keys| {
+                let norm = normalize_hotkey(keys);
+                if is_once_per_run_hotkey(&norm) {
+                    // Collapse press/key aliases onto the same hotkey fingerprint.
+                    Some(format!("hotkey:{norm}"))
+                } else {
+                    None
+                }
+            }),
         _ => None,
     }
 }

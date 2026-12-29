@@ -284,12 +284,20 @@ pub fn is_model_independent_fast_path(tool: &str, args: &Value) -> bool {
     if is_unambiguous_open_fast_path(tool, args) {
         return true;
     }
-    tool == "quit_app"
+    if tool == "quit_app"
         && args
             .get("app")
             .or_else(|| args.get("name"))
             .and_then(|v| v.as_str())
             .is_some_and(|a| !a.trim().is_empty())
+    {
+        return true;
+    }
+    // Local type / nav / URL — never gate on provider readiness.
+    matches!(
+        tool,
+        "type_text" | "open_url" | "hotkey" | "press" | "press_key" | "keypress" | "key"
+    )
 }
 
 fn open_app_has_extra_args(args: &Value) -> bool {

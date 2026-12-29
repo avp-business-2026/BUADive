@@ -400,7 +400,7 @@ pub fn guard_action_live_ring(
 /// Whether AX (named control) grounding is enough to skip attaching a screenshot.
 pub fn ax_only_grounding_sufficient(tool: &str, args: &serde_json::Value) -> bool {
     match tool {
-        "click" | "toggle" | "select" | "expand" | "type_text" => {
+        "click" | "toggle" | "select" | "expand" => {
             let has_id = args
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -414,9 +414,19 @@ pub fn ax_only_grounding_sufficient(tool: &str, args: &serde_json::Value) -> boo
                 && args.get("x").and_then(|v| v.as_f64()).is_none()
                 && args.get("y").and_then(|v| v.as_f64()).is_none()
         }
+        // Focused-field type_text (local "Type hello world") needs no screenshot.
+        "type_text" => {
+            let has_text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            has_text
+                && args.get("x").and_then(|v| v.as_f64()).is_none()
+                && args.get("y").and_then(|v| v.as_f64()).is_none()
+        }
         "hotkey" | "press" | "press_key" | "keypress" | "key" | "escape" | "wait" | "open_app"
         | "launch" | "open_url" | "spotlight" | "space_left" | "space_right" | "paste"
-        | "confirm" => true,
+        | "confirm" | "quit_app" => true,
         _ => false,
     }
 }

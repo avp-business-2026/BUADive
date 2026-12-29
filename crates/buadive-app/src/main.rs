@@ -273,9 +273,9 @@ fn main() -> Result<()> {
                 let _ = notch::control("bench");
                 Ok(())
             }
-            "toggle-mic" | "listen" | "lens" | "stop" => notch::control(&action),
+            "toggle-mic" | "listen" | "lens" | "stop" | "resume" => notch::control(&action),
             other => anyhow::bail!(
-                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|bench|say)"
+                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|bench|say)"
             ),
         },
         Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),
