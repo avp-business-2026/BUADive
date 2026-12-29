@@ -52,7 +52,8 @@ pub enum StaleCheck {
 
 /// Tools that are safe without a screen fingerprint (launch / hotkey nav / wait).
 pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         "click" | "drag" | "drag_drop" | "scroll" | "relative_move" | "draw_strokes"
         | "annotate_screen" | "highlight" | "toggle" | "select" | "expand" | "type_text" => true,
         "window_control" => matches!(
@@ -68,6 +69,7 @@ pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
                 .to_ascii_lowercase()
                 .replace(' ', "");
             let keys = keys.replace("command", "cmd").replace("control", "ctrl");
+            // Close/quit chords, plus Enter after a confirm verb (accepts sheets).
             matches!(
                 keys.as_str(),
                 "cmd+w"
@@ -76,7 +78,9 @@ pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
                     | "alt+f4"
                     | "cmd+shift+w"
                     | "ctrl+shift+w"
-            )
+                    | "enter"
+                    | "return"
+            ) || args.get("confirm") == Some(&serde_json::json!(true))
         }
         _ => false,
     }

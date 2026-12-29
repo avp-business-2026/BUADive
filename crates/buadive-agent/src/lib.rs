@@ -31,6 +31,7 @@ pub mod prompt;
 pub mod reflex_guard;
 pub mod sandbox;
 pub mod settle;
+pub mod skydive_verbs;
 pub mod task_record;
 pub mod thought_spec;
 pub mod tictactoe;

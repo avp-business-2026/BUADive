@@ -16,7 +16,7 @@ use buadive_cursor::{
 use buadive_cursor::input::{mouse_drag_drop_tracked, draw_paced};
 use buadive_providers::ChatImage;
 use buadive_uia::{BrowserTab, UiNode, UiSnapshot, UiaChangeSignal, UiaEngine, WindowInfo};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -145,81 +145,7 @@ fn linux_cursor_only_tracks_spatial_actions() {
     }
 }
 
-/// Map Skydive-style verbs onto existing executor tools.
-pub(crate) fn expand_skydive_verb(tool: &str, args: &Value) -> (String, Value) {
-    match tool {
-        "launch" => {
-            let mut a = args.clone();
-            if a.get("app").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
-                if let Some(name) = a
-                    .get("bundle_id")
-                    .or_else(|| a.get("name"))
-                    .or_else(|| a.get("target"))
-                    .and_then(|v| v.as_str())
-                {
-                    a["app"] = json!(name);
-                }
-            }
-            ("open_app".into(), a)
-        }
-        "spotlight" => {
-            // cmd+space → type query → enter (macOS); win+s on Windows / super on Linux.
-            let query = args
-                .get("query")
-                .or_else(|| args.get("text"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let open_keys = if cfg!(target_os = "macos") {
-                "cmd+space"
-            } else if cfg!(target_os = "windows") {
-                "win+s"
-            } else {
-                "super"
-            };
-            (
-                "hotkey".into(),
-                json!({
-                    "keys": open_keys,
-                    "then_type": query,
-                    "then_enter": true,
-                    "spotlight": true,
-                }),
-            )
-        }
-        "space_left" => (
-            "hotkey".into(),
-            json!({"keys": if cfg!(target_os = "macos") { "ctrl+left" } else { "ctrl+alt+left" }}),
-        ),
-        "space_right" => (
-            "hotkey".into(),
-            json!({"keys": if cfg!(target_os = "macos") { "ctrl+right" } else { "ctrl+alt+right" }}),
-        ),
-        "paste" => {
-            let text = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if text.is_empty() {
-                (
-                    "hotkey".into(),
-                    json!({"keys": if cfg!(target_os = "macos") { "cmd+v" } else { "ctrl+v" }}),
-                )
-            } else {
-                let mut a = args.clone();
-                a["paste"] = json!(true);
-                a["text"] = json!(text);
-                ("clipboard_write".into(), a)
-            }
-        }
-        "confirm" => (
-            "hotkey".into(),
-            json!({"keys": "enter", "confirm": true}),
-        ),
-        other => (other.to_string(), args.clone()),
-    }
-}
+pub(crate) use crate::skydive_verbs::expand_skydive_verb;
 
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
 pub(crate) fn action_label(tool: &str) -> &'static str {

@@ -157,7 +157,8 @@ fn is_once_per_run_hotkey(keys: &str) -> bool {
 /// Semantic fingerprint for actions that must not re-run after a local fast-path or earlier
 /// streamed step in the same run (partial re-plans / final echo / duplicate model steps).
 pub fn semantic_action_fingerprint(tool: &str, args: &Value) -> Option<String> {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         "open_app" => args
             .get("app")
             .or_else(|| args.get("name"))
@@ -353,9 +354,11 @@ impl ExecutionGate {
             }
         }
 
-        // 2c. One destructive close/quit per goal (cmd+w / cmd+q / window_control close)
-        if crate::utterance_gate::is_destructive_desktop_action(req.tool, req.args)
-            && self.destructive_committed
+        // 2c. One destructive close/quit per goal (cmd+w / cmd+q / window_control close).
+        // Also block confirm/Enter after a close — Enter accepts quit/save sheets.
+        if self.destructive_committed
+            && (crate::utterance_gate::is_destructive_desktop_action(req.tool, req.args)
+                || crate::skydive_verbs::is_confirm_enter(req.tool, req.args))
         {
             self.stats.duplicate_rejected += 1;
             return GateVerdict::RejectDestructiveQuota {
@@ -854,5 +857,95 @@ mod tests {
             consequential_authorized: false,
         });
         assert!(matches!(v_quota, GateVerdict::RejectDestructiveQuota { .. }));
+    }
+
+    #[test]
+    fn launch_dedupes_with_open_app_and_confirm_blocked_after_close() {
+        let mut gate = ExecutionGate::new();
+        gate.begin_goal(1);
+        let open = json!({"app": "Chrome"});
+        assert_eq!(
+            gate.check_and_commit(&DispatchCheck {
+                key: ActionKey {
+                    run_id: "r".into(),
+                    plan_revision: gate.plan_revision(),
+                    seq: 1,
+                },
+                action_cancel_generation: 1,
+                current_cancel_generation: 1,
+                action_dom_generation: 0,
+                provider_ready: true,
+                tool: "open_app",
+                args: &open,
+                bound_window: None,
+                current_window: None,
+                goal_id: 1,
+                consequential_authorized: false,
+            }),
+            GateVerdict::Allow
+        );
+        let launch = json!({"app": "Chrome"});
+        let dup = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r".into(),
+                plan_revision: gate.plan_revision(),
+                seq: 2,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "launch",
+            args: &launch,
+            bound_window: None,
+            current_window: None,
+            goal_id: 1,
+            consequential_authorized: false,
+        });
+        assert!(matches!(dup, GateVerdict::RejectSemanticDuplicate(_)));
+
+        gate.begin_goal(2);
+        let close = json!({"keys": single_tab_close_hotkey()});
+        assert_eq!(
+            gate.check_and_commit(&DispatchCheck {
+                key: ActionKey {
+                    run_id: "r".into(),
+                    plan_revision: gate.plan_revision(),
+                    seq: 1,
+                },
+                action_cancel_generation: 1,
+                current_cancel_generation: 1,
+                action_dom_generation: 0,
+                provider_ready: true,
+                tool: "hotkey",
+                args: &close,
+                bound_window: None,
+                current_window: None,
+                goal_id: 2,
+                consequential_authorized: false,
+            }),
+            GateVerdict::Allow
+        );
+        let confirm_blocked = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r".into(),
+                plan_revision: gate.plan_revision(),
+                seq: 2,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "confirm",
+            args: &json!({}),
+            bound_window: None,
+            current_window: None,
+            goal_id: 2,
+            consequential_authorized: false,
+        });
+        assert!(matches!(
+            confirm_blocked,
+            GateVerdict::RejectDestructiveQuota { .. }
+        ));
     }
 }

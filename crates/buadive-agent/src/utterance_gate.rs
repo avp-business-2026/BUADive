@@ -198,7 +198,8 @@ pub fn should_start_run_for_intent(ev: &SteerEvent, realtime_mode: bool) -> bool
 
 /// Destructive desktop mutations that must run at most once per goal, then verify.
 pub fn is_destructive_desktop_action(tool: &str, args: &Value) -> bool {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         "window_control" => matches!(
             args.get("action").and_then(|v| v.as_str()),
             Some("close" | "quit" | "force_quit")
@@ -229,6 +230,7 @@ pub fn is_destructive_desktop_action(tool: &str, args: &Value) -> bool {
 
 /// Quitting an app or closing a whole window (vs a single tab) needs confirmation.
 pub fn requires_quit_or_window_close_confirm(tool: &str, args: &Value) -> bool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
     if tool == "window_control"
         && matches!(
             args.get("action").and_then(|v| v.as_str()),
@@ -237,7 +239,7 @@ pub fn requires_quit_or_window_close_confirm(tool: &str, args: &Value) -> bool {
     {
         return true;
     }
-    if matches!(tool, "hotkey" | "press" | "press_key" | "keypress" | "key") {
+    if matches!(tool.as_str(), "hotkey" | "press" | "press_key" | "keypress" | "key") {
         let keys = args
             .get("keys")
             .or_else(|| args.get("key"))
@@ -279,7 +281,8 @@ pub fn goal_requests_quit_or_close_app(goal: &str) -> bool {
 
 /// URLs / apps that reopen Accessibility Settings — blocked once AX is known missing.
 pub fn is_accessibility_settings_loop(tool: &str, args: &Value) -> bool {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         "open_url" => args
             .get("url")
             .and_then(|v| v.as_str())
@@ -296,7 +299,10 @@ pub fn is_accessibility_settings_loop(tool: &str, args: &Value) -> bool {
             .and_then(|v| v.as_str())
             .is_some_and(|a| {
                 let a = a.to_ascii_lowercase();
-                a.contains("system settings") || a.contains("system preferences")
+                a.contains("system settings")
+                    || a.contains("system preferences")
+                    || a.contains("com.apple.systempreferences")
+                    || a.contains("com.apple.preference")
             }),
         "window_control" => args
             .get("title")
@@ -304,6 +310,17 @@ pub fn is_accessibility_settings_loop(tool: &str, args: &Value) -> bool {
             .is_some_and(|t| {
                 let t = t.to_ascii_lowercase();
                 t.contains("system settings") || t.contains("privacy")
+            }),
+        // Spotlight can open System Settings by name after expansion → hotkey; still block
+        // when the raw verb was spotlight with a settings query.
+        "hotkey" if args.get("spotlight") == Some(&serde_json::json!(true)) => args
+            .get("then_type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|q| {
+                let q = q.to_ascii_lowercase();
+                q.contains("accessibility")
+                    || q.contains("system settings")
+                    || q.contains("privacy")
             }),
         _ => false,
     }
@@ -423,6 +440,14 @@ mod tests {
         assert!(is_accessibility_settings_loop(
             "open_app",
             &json!({"app": "System Settings"})
+        ));
+        assert!(is_accessibility_settings_loop(
+            "launch",
+            &json!({"name": "System Settings"})
+        ));
+        assert!(is_accessibility_settings_loop(
+            "spotlight",
+            &json!({"query": "Accessibility"})
         ));
         assert!(looks_like_accessibility_error(
             "Accessibility permission is off. Please go to System Settings"

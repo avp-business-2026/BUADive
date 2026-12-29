@@ -22,18 +22,19 @@ pub(crate) fn approval_label(
     snap: Option<&UiSnapshot>,
     number: Option<&SomCandidate>,
 ) -> Option<String> {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         // An expired badge is an error in the executor, so there is nothing to approve.
         "click_number" => number.and_then(|c| risk(&c.role, &[&c.name], false)),
         // The last three fall back to a plain click when the control lacks the pattern.
-        "click" | "select" | "toggle" | "expand" => click_label(args, snap, number),
+        "click" | "select" | "toggle" | "expand" => click_label(&args, snap, number),
         "type_text" => {
             // A line break is typed as Enter.
             let enters = args["press_enter"] == true || args["text"].as_str().is_some_and(|t| t.contains('\n'));
-            enters.then(|| message_field(args, snap)).flatten()
+            enters.then(|| message_field(&args, snap)).flatten()
         }
         "hotkey" | "press" | "press_key" | "keypress" | "key" | "hold_key" => {
-            let keys = extract_hotkey_string(args).to_ascii_lowercase();
+            let keys = extract_hotkey_string(&args).to_ascii_lowercase();
             let mut parts: Vec<&str> = keys.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
             let main = parts.pop()?;
             let held = |names: &[&str]| parts.iter().any(|p| names.contains(p));
@@ -41,7 +42,9 @@ pub(crate) fn approval_label(
             let alt = held(&["alt", "option", "opt"]);
             match main {
                 "enter" | "return" if cmd || held(&["ctrl", "control"]) => Some(keys.clone()),
-                "enter" | "return" if parts.is_empty() => message_field(args, snap).or_else(|| focused_button(snap)),
+                "enter" | "return" if parts.is_empty() => {
+                    message_field(&args, snap).or_else(|| focused_button(snap))
+                }
                 "space" if parts.is_empty() => focused_button(snap),
                 "delete" | "del" if held(&["shift"]) => Some(keys.clone()),
                 // On a Mac both names mean the same key.
