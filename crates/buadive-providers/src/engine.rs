@@ -399,6 +399,16 @@ impl ProviderEngine {
             let client = self.get_or_connect_acp(kind).await?;
             client.prewarm_session(model, effort, system_prompt).await?;
         }
+        // BYOK HTTP prewarm needs API keys — callers use `warm_up_byok`.
+        let _ = (model, effort, system_prompt);
+        Ok(())
+    }
+
+    /// Pre-warm BYOK HTTP/2 keep-alive pool with the user's configured API keys/base URL.
+    pub async fn warm_up_byok(&self, kind: ProviderKind, byok: &ByokConfig) -> Result<()> {
+        if kind.is_byok() {
+            self.warm_byok.prewarm_http(&kind, byok).await?;
+        }
         Ok(())
     }
 

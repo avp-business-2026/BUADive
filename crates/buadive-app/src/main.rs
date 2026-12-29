@@ -53,7 +53,7 @@ enum Commands {
     /// Control the running companion (Linux / macOS). Wake-word scripts use `listen`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Control {
-        #[arg(value_parser = ["toggle-mic", "listen", "lens", "stop"])]
+        #[arg(value_parser = ["toggle-mic", "listen", "lens", "stop", "bench"])]
         action: String,
     },
     /// Launch Dynamic Notch + Full Companion Observability App (default)
@@ -256,7 +256,21 @@ fn main() -> Result<()> {
         listen: false,
     }) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Commands::Control { action } => notch::control(&action),
+        Commands::Control { action } => {
+            if action == "bench" {
+                // Local microbench (no companion required): stale-screen guard p50/p95.
+                let report = buadive_agent::stale_screen::bench_check_stale(50_000);
+                println!("{}", report.format_lines());
+                println!(
+                    "target: speech-final→first-action p50 <1000 ms on xAI grok-4.20-non-reasoning (warm HTTP/2 + ring + AX skip)"
+                );
+                // Also try notifying a running companion so its logs get a bench mark.
+                let _ = notch::control("bench");
+                Ok(())
+            } else {
+                notch::control(&action)
+            }
+        },
         Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),
         Commands::Run {
             goal,

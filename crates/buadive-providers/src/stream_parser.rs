@@ -544,6 +544,7 @@ pub fn is_allowed_tool(tool: &str) -> bool {
         "open_url"
             | "switch_tab"
             | "open_app"
+            | "launch"
             | "list_apps"
             | "open_path"
             | "list_files"
@@ -558,6 +559,11 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "expand"
             | "hotkey"
             | "escape"
+            | "spotlight"
+            | "space_left"
+            | "space_right"
+            | "paste"
+            | "confirm"
             | "scroll"
             | "drag"
             | "drag_drop"
@@ -596,12 +602,22 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
                 return Err("open_url requires non-empty 'url'".into());
             }
         }
-        "open_app" => {
-            let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+        "open_app" | "launch" => {
+            let app = args
+                .get("app")
+                .or_else(|| args.get("bundle_id"))
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if app.is_empty() {
-                return Err("open_app requires non-empty 'app'".into());
+                return Err(format!("{tool} requires non-empty 'app' (or bundle_id/name)"));
             }
         }
+        "spotlight" => {
+            // Empty query opens Spotlight/launcher only — allowed.
+        }
+        "paste" | "confirm" | "space_left" | "space_right" | "wait" => {}
         "switch_tab" => {
             let target = args
                 .get("target")
@@ -650,7 +666,14 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
 pub fn is_navigation_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "open_url" | "switch_tab" | "open_app" | "open_path" | "window_control" | "focus_window"
+        "open_url"
+            | "switch_tab"
+            | "open_app"
+            | "launch"
+            | "open_path"
+            | "window_control"
+            | "focus_window"
+            | "spotlight"
     )
 }
 

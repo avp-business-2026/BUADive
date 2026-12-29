@@ -1025,7 +1025,12 @@ impl CompanionState {
         let model = self.cfg_snapshot.model.clone();
         let effort = self.cfg_snapshot.reasoning_effort;
         let prompt = buadive_agent::harness::standby_system_prompt(&self.cfg_snapshot);
+        let byok = self.cfg_snapshot.api().clone();
+        buadive_cursor::ensure_frame_ring_running();
         deps.runtime.spawn(async move {
+            if kind.is_byok() {
+                let _ = providers.warm_up_byok(kind.clone(), &byok).await;
+            }
             let _ = providers
                 .warm_up_session(kind, &model, effort, &prompt)
                 .await;
@@ -1040,6 +1045,10 @@ impl CompanionState {
         }
         if let Some(ref deps) = self.deps {
             let listening = deps.voice.toggle_listening();
+            if listening {
+                // Skydive-parity: warm HTTP/2 + frame ring as soon as the mic opens.
+                self.prewarm_selected_provider();
+            }
             if cfg!(target_os = "linux") && listening && !deps.harness.status().running {
                 deps.hub.send(SteerEvent::prepare_session(""));
             }
@@ -3290,6 +3299,17 @@ fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "sw-som",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.set_of_mark_enabled = !s.cfg_snapshot.set_of_mark_enabled;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                "Stale-screen guard",
+                "Re-check frontmost app/window before clicks and close/quit; skip if the screen changed.",
+                s.cfg_snapshot.stale_screen_guard,
+                "sw-stale-screen",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.stale_screen_guard = !s.cfg_snapshot.stale_screen_guard;
                     s.commit_config(true);
                 },
                 k,

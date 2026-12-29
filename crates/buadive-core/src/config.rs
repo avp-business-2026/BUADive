@@ -739,6 +739,9 @@ pub struct AppConfig {
     /// Show a native un-bypassable Windows Confirm dialog before consequential actions
     #[serde(default = "default_true")]
     pub confirm_dialog_enabled: bool,
+    /// Re-fingerprint the screen before coordinate/destructive actions; reject if app/window/hash drifted.
+    #[serde(default = "default_true")]
+    pub stale_screen_guard: bool,
     /// Opt-in Dive 4 Phase D4.6 experiments (all default OFF)
     #[serde(default)]
     pub dive4_experiments: Dive4ExperimentsConfig,
@@ -791,6 +794,7 @@ impl Default for AppConfig {
             set_of_mark_enabled: true,
             stuck_escalation_model: String::new(),
             confirm_dialog_enabled: true,
+            stale_screen_guard: true,
             dive4_experiments: Dive4ExperimentsConfig::default(),
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

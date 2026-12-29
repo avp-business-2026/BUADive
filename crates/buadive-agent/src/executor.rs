@@ -16,7 +16,7 @@ use buadive_cursor::{
 use buadive_cursor::input::{mouse_drag_drop_tracked, draw_paced};
 use buadive_providers::ChatImage;
 use buadive_uia::{BrowserTab, UiNode, UiSnapshot, UiaChangeSignal, UiaEngine, WindowInfo};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -100,6 +100,31 @@ pub(crate) fn tool_cue(tool: &str) -> ToolCue {
     }
 }
 
+#[cfg(test)]
+mod skydive_verb_tests {
+    use super::expand_skydive_verb;
+    use serde_json::json;
+
+    #[test]
+    fn launch_maps_to_open_app() {
+        let (tool, args) = expand_skydive_verb("launch", &json!({"bundle_id": "com.apple.Music"}));
+        assert_eq!(tool, "open_app");
+        assert_eq!(args["app"], "com.apple.Music");
+    }
+
+    #[test]
+    fn space_and_paste_and_confirm_map() {
+        let (t, a) = expand_skydive_verb("space_left", &json!({}));
+        assert_eq!(t, "hotkey");
+        assert!(a["keys"].as_str().unwrap().contains("left"));
+        let (t, a) = expand_skydive_verb("paste", &json!({}));
+        assert_eq!(t, "hotkey");
+        assert!(a["keys"].as_str().unwrap().contains("v"));
+        let (t, _) = expand_skydive_verb("confirm", &json!({}));
+        assert_eq!(t, "hotkey");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_cursor_only_tracks_spatial_actions() {
@@ -120,10 +145,86 @@ fn linux_cursor_only_tracks_spatial_actions() {
     }
 }
 
+/// Map Skydive-style verbs onto existing executor tools.
+pub(crate) fn expand_skydive_verb(tool: &str, args: &Value) -> (String, Value) {
+    match tool {
+        "launch" => {
+            let mut a = args.clone();
+            if a.get("app").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                if let Some(name) = a
+                    .get("bundle_id")
+                    .or_else(|| a.get("name"))
+                    .or_else(|| a.get("target"))
+                    .and_then(|v| v.as_str())
+                {
+                    a["app"] = json!(name);
+                }
+            }
+            ("open_app".into(), a)
+        }
+        "spotlight" => {
+            // cmd+space → type query → enter (macOS); win+s on Windows / super on Linux.
+            let query = args
+                .get("query")
+                .or_else(|| args.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let open_keys = if cfg!(target_os = "macos") {
+                "cmd+space"
+            } else if cfg!(target_os = "windows") {
+                "win+s"
+            } else {
+                "super"
+            };
+            (
+                "hotkey".into(),
+                json!({
+                    "keys": open_keys,
+                    "then_type": query,
+                    "then_enter": true,
+                    "spotlight": true,
+                }),
+            )
+        }
+        "space_left" => (
+            "hotkey".into(),
+            json!({"keys": if cfg!(target_os = "macos") { "ctrl+left" } else { "ctrl+alt+left" }}),
+        ),
+        "space_right" => (
+            "hotkey".into(),
+            json!({"keys": if cfg!(target_os = "macos") { "ctrl+right" } else { "ctrl+alt+right" }}),
+        ),
+        "paste" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if text.is_empty() {
+                (
+                    "hotkey".into(),
+                    json!({"keys": if cfg!(target_os = "macos") { "cmd+v" } else { "ctrl+v" }}),
+                )
+            } else {
+                let mut a = args.clone();
+                a["paste"] = json!(true);
+                a["text"] = json!(text);
+                ("clipboard_write".into(), a)
+            }
+        }
+        "confirm" => (
+            "hotkey".into(),
+            json!({"keys": "enter", "confirm": true}),
+        ),
+        other => (other.to_string(), args.clone()),
+    }
+}
+
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
 pub(crate) fn action_label(tool: &str) -> &'static str {
     match tool {
-        "open_app" => "Opening app",
+        "open_app" | "launch" => "Opening app",
         "open_url" => "Opening link",
         "switch_tab" => "Switching tab",
         "open_path" => "Opening file or folder",
@@ -138,7 +239,9 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "toggle" => "Toggling",
         "select" => "Selecting",
         "expand" => "Updating menu",
-        "hotkey" | "press" | "press_key" | "keypress" | "key" => "Sending shortcut",
+        "hotkey" | "press" | "press_key" | "keypress" | "key" | "spotlight" | "space_left"
+        | "space_right" | "confirm" => "Sending shortcut",
+        "paste" => "Pasting",
         "scroll" => "Scrolling",
         "drag" => "Dragging",
         "drag_drop" => "Dragging and dropping",
@@ -252,6 +355,9 @@ impl ToolExecutor {
         observe_after: bool, cancel_hub: Option<SteeringHub>,
         #[cfg(target_os = "linux")] frame_follows_keys: bool,
     ) -> Result<ExecutedAction> {
+        let (tool_owned, args_owned) = expand_skydive_verb(tool, args);
+        let tool = tool_owned.as_str();
+        let args = &args_owned;
         #[cfg(not(target_os = "linux"))]
         let frame_follows_keys = false;
         // Preserve the established UIA / AX pointer policies on Windows and macOS.
@@ -299,7 +405,7 @@ impl ToolExecutor {
         let mut dom_watch_hit = false;
         let mut scroll_panel_rect: Option<buadive_uia::Rect> = None;
         let mut scroll_point: Option<(i32, i32)> = None;
-        let summary: String;
+        let mut summary: String;
         let mut output: String;
         // Subscribe BEFORE dispatch so event-driven DOM waits wake immediately on real WinEvents!
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
@@ -1254,12 +1360,36 @@ impl ToolExecutor {
                 if window != 0 && !frame_follows_keys {
                     let _ = focus_window_by_hwnd(window);
                 }
+                buadive_cursor::mark_synthetic_activity(Duration::from_millis(220));
                 if let Some((hx, hy)) = hover_xy.filter(|_| !linux_independent) {
                     let _scope = BatchCursorScope::enter();
                     let _ = hover_point(window, hx, hy);
                     send_hotkey(keys)?;
                 } else {
                     send_hotkey(keys)?;
+                }
+                // Spotlight / launcher: type the query then Enter.
+                let then_type = args
+                    .get("then_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !then_type.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    buadive_cursor::mark_synthetic_activity(Duration::from_millis(400));
+                    type_unicode_text(then_type)?;
+                    if args
+                        .get("then_enter")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+                    {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        send_hotkey("enter")?;
+                    }
+                    summary = format!("Spotlight: {then_type}");
+                    output = format!("Opened Spotlight/launcher and ran '{then_type}'");
+                } else {
+                    output = format!("Sent hotkey '{}'", keys);
                 }
                 if last_snap.is_some_and(is_3d_viewport_app) {
                     let kl = keys.trim().to_ascii_lowercase();
@@ -1272,7 +1402,6 @@ impl ToolExecutor {
                         tokio::time::sleep(Duration::from_millis(extra_ms)).await;
                     }
                 }
-                output = format!("Sent hotkey '{}'", keys);
                 need_dom_refresh = true;
                 // Preserve the key-down/up interval and the final accessibility
                 // refresh. The requested frame replaces the additional CV poll.

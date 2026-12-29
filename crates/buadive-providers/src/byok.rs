@@ -48,6 +48,9 @@ impl WarmByokClient {
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(4)
             .tcp_keepalive(Duration::from_secs(30))
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(idle)
             .build()
@@ -57,6 +60,83 @@ impl WarmByokClient {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             cancel_notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// TCP/TLS + HTTP/2 pre-warm so the first spoken turn does not pay handshake latency.
+    /// Safe to call repeatedly; hits `{base}/models` with a short timeout.
+    pub async fn prewarm_http(&self, kind: &ProviderKind, byok: &ByokConfig) -> Result<()> {
+        let (key, base) = match kind {
+            ProviderKind::XaiByok | ProviderKind::OpenAiByok => {
+                match openai_compatible_auth(kind, byok) {
+                    Ok(pair) => pair,
+                    Err(_) => return Ok(()),
+                }
+            }
+            ProviderKind::AnthropicByok => {
+                let key = byok.anthropic_api_key.trim();
+                if key.is_empty() {
+                    return Ok(());
+                }
+                let base = if byok.anthropic_base_url.trim().is_empty() {
+                    "https://api.anthropic.com"
+                } else {
+                    byok.anthropic_base_url.trim_end_matches('/')
+                };
+                (key, base)
+            }
+            ProviderKind::GeminiByok => {
+                let key = byok.gemini_api_key.trim();
+                if key.is_empty() {
+                    return Ok(());
+                }
+                let base = if byok.gemini_base_url.trim().is_empty() {
+                    "https://generativelanguage.googleapis.com"
+                } else {
+                    byok.gemini_base_url.trim_end_matches('/')
+                };
+                (key, base)
+            }
+            _ => return Ok(()),
+        };
+        if key.is_empty() || base.is_empty() {
+            return Ok(());
+        }
+        let url = match kind {
+            ProviderKind::GeminiByok => {
+                let root = base.trim_end_matches('/');
+                if root.contains("/v1beta") {
+                    format!("{root}/models")
+                } else {
+                    format!("{root}/v1beta/models")
+                }
+            }
+            ProviderKind::AnthropicByok => {
+                let root = base.trim_end_matches('/');
+                if root.ends_with("/v1") {
+                    format!("{root}/models")
+                } else {
+                    format!("{root}/v1/models")
+                }
+            }
+            _ => format!("{}/models", base.trim_end_matches('/')),
+        };
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(4));
+        match kind {
+            ProviderKind::AnthropicByok => {
+                req = req
+                    .header("x-api-key", key)
+                    .header("anthropic-version", "2023-06-01");
+            }
+            ProviderKind::GeminiByok => {
+                req = req.header("x-goog-api-key", key);
+            }
+            _ => {
+                req = req.bearer_auth(key);
+            }
+        }
+        // Ignore body errors — we only need the connection in the pool.
+        let _ = req.send().await;
+        Ok(())
     }
 
     pub fn cancel_inflight(&self) {

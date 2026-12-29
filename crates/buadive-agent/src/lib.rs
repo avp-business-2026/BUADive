@@ -34,6 +34,7 @@ pub mod settle;
 pub mod task_record;
 pub mod thought_spec;
 pub mod tictactoe;
+pub mod stale_screen;
 pub mod utterance_gate;
 pub mod verify;
 

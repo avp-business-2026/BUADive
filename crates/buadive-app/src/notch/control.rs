@@ -60,6 +60,10 @@ pub(super) fn listen() -> Result<()> {
                     b"listen" => send(Input::Listen),
                     b"lens" => send(Input::Lens),
                     b"stop" => send(Input::Stop),
+                    b"bench" => {
+                        // Companion-side: ensure frame ring is sampling for latency work.
+                        buadive_cursor::ensure_frame_ring_running();
+                    }
                     _ => {}
                 }
             }

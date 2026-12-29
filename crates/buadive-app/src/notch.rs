@@ -627,13 +627,24 @@ fn tick_notch_animation(hwnd: Window) {
         #[cfg(unix)]
         update_caption(st);
         let live = live_status(st);
-        if live.running
-            && !buadive_cursor::is_synthetic_escape_active()
-            && escape_down()
-        {
+        // Esc twice within 1s hard-stops (Skydive parity). Single Esc still cancels while live.
+        let esc = escape_down();
+        let synthetic_esc = buadive_cursor::is_synthetic_escape_active();
+        if buadive_cursor::note_escape_edge(esc, synthetic_esc) {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
+            buadive_cursor::clear_escape_double_tap();
+        } else if live.running && !synthetic_esc && esc {
+            let _ = buadive_cursor::emergency_release_all_inputs();
+            st.shared.harness.lens.clear();
+            st.shared.hub.request_cancel();
+        }
+        // Physical mouse motion while the agent is running pauses further actions briefly.
+        if live.running {
+            if let Some((x, y)) = buadive_cursor::cursor_pos() {
+                buadive_cursor::poll_cursor_as_physical(x, y);
+            }
         }
         let listening = st.shared.voice.is_listening();
         let active_provider = st.shared.config.read().provider.clone();

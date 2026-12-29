@@ -421,11 +421,21 @@ impl AgentHarness {
             &cfg.model,
             &input.text,
         ));
-        if !input.is_final {
+        if input.is_final {
             if let Some(log) = cmd_log.as_mut() {
-                log.partial_chunk(&input.text);
+                log.timing("speech-final");
             }
+        } else if let Some(log) = cmd_log.as_mut() {
+            log.partial_chunk(&input.text);
+            log.timing("partial-speculate");
         }
+        let mut speculative_partial: Option<String> = if input.is_final {
+            None
+        } else {
+            Some(input.text.clone())
+        };
+        // Keep a continuous frame ring warm for stale-screen checks (off critical path).
+        buadive_cursor::ensure_frame_ring_running();
         let attempt_id = self.traces.start_attempt(
             &run_id,
             CorrelationIds {
@@ -1231,9 +1241,25 @@ impl AgentHarness {
                             continue 'planning;
                         }
                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                        if !ev.is_final {
+                            speculative_partial = Some(ev.text.clone());
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.partial_chunk(&ev.text);
+                            }
+                        }
                         if ev.is_final {
+                            if let Some(prev) = speculative_partial.take() {
+                                if !crate::stale_screen::speculation_still_valid(&prev, &input.text) {
+                                    goal_id = goal_id.wrapping_add(1).max(1);
+                                    exec_gate.begin_goal(goal_id);
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded("speculation discarded — final transcript differs");
+                                    }
+                                }
+                            }
                             if let Some(log) = cmd_log.as_mut() {
                                 log.update_goal(&input.text);
+                                log.timing("speech-final");
                             }
                         }
                     }
@@ -1855,6 +1881,42 @@ impl AgentHarness {
                     if verdict != GateVerdict::Allow {
                         continue;
                     }
+                    if buadive_cursor::physical_input_pause_active() {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("paused — physical user input wins");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                        continue;
+                    }
+                    if buadive_cursor::escape_double_tap_stop() {
+                        buadive_cursor::clear_escape_double_tap();
+                        final_summary = "Stopped (Esc twice).".into();
+                        break 'planning;
+                    }
+                    {
+                        let ring = buadive_cursor::FrameRing::global().latest();
+                        let ring_ref = ring.as_ref().map(|r| &r.frame);
+                        let stale = crate::stale_screen::guard_action(
+                            cfg.stale_screen_guard,
+                            tool,
+                            &args,
+                            last_snap.as_ref(),
+                            last_snap.as_ref(),
+                            ring_ref,
+                            0,
+                        );
+                        if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded(&format!(
+                                    "stale-screen guard: {} — re-observe, no blind retry",
+                                    reason.as_str()
+                                ));
+                            }
+                            last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                            if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
+                            continue;
+                        }
+                    }
                     if !first_dispatch_recorded {
                         first_dispatch_recorded = true;
                         if !input.is_final {
@@ -1869,6 +1931,9 @@ impl AgentHarness {
                             AttemptSpan::record_earliest(&mut s.gate_decision_ms, d_ms);
                             AttemptSpan::record_earliest(&mut s.native_input_ms, d_ms);
                         });
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.timing("first-action");
+                        }
                     }
                     local_actions_count += 1;
                     {
@@ -2447,6 +2512,21 @@ impl AgentHarness {
             #[cfg(not(target_os = "linux"))]
             let visual_board: Option<buadive_uia::Rect> = None;
             if pending_images.is_empty() {
+                // Skydive-parity: when the frontmost AX tree can ground the next action by name/id,
+                // skip attaching a screenshot (saves encode + upload on the critical path).
+                let ax_skip_image = last_snap.as_ref().is_some_and(|snap| {
+                    !needs_canvas_vision(snap, &input.text, round)
+                        && crate::local::early_launch(&input, Some(&self.executor.apps))
+                            .is_some_and(|a| {
+                                crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args)
+                            })
+                });
+                if ax_skip_image {
+                    if let Some(log) = cmd_log.as_mut() {
+                        log.discarded("skipped screenshot — AX-only grounding sufficient");
+                    }
+                }
+                if !ax_skip_image {
                 if let Some(ref snap) = last_snap {
                     let is_self = buadive_uia::is_self_process(&snap.window.process_name);
                     if !is_self && needs_canvas_vision(snap, &input.text, round) {
@@ -2531,6 +2611,7 @@ impl AgentHarness {
                         }
                     }
                 }
+                } // !ax_skip_image
             }
 
             if let Some([l,t,r,b]) = paper {
@@ -3326,6 +3407,9 @@ impl AgentHarness {
             let first_press_prefetch = last_snap
                 .as_ref()
                 .and_then(|s| crate::plan_guard::guess_first_press(&input.text, s));
+            if let Some(log) = cmd_log.as_mut() {
+                log.timing("request-sent");
+            }
             let turn_future = providers
                 .send_turn(&cfg.provider, cfg.api(), &req, Some(delta_tx));
             tokio::pin!(turn_future);

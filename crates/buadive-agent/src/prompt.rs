@@ -17,6 +17,7 @@ For actions, start immediately with "steps" in execution order so safe steps str
 TOOLS (use exact schema):
 - open_url {url,new_tab?,incognito?} (fast paths: YouTube search/channel, Google search, docs.new, github.com/owner/repo)
 - switch_tab {target,fallback_url?,fallback_app?} (ALWAYS use for "go back to <site/app>" / returning to open TABS or OPEN windows; NEVER use alt+left for named targets)
+- open_app|launch {app|bundle_id,args?} | spotlight {query?} | space_left|space_right {} | paste {text?} | confirm {} | wait {ms?}
 - open_app {app,args?} | list_apps {query?} | open_path {path} | list_files {path,query?,sort?} | read_file {path}
 - list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
 - click {id?,name?,x?,y?,double?,right?,number?} | type_text {text,id?,clear?,press_enter?} | toggle {id?,name?} | select {id?,name?} | expand {id?,expand?}

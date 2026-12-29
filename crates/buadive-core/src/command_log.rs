@@ -153,6 +153,19 @@ impl CommandLogEntry {
             .push(format!("  cancelled/discarded: {}", redact(reason.trim())));
     }
 
+    /// Latency milestone relative to speech-final / run start (ms).
+    pub fn timing(&mut self, label: &str) {
+        let ms = self.started.elapsed().as_millis();
+        self.lines
+            .push(format!("  timing: {label} +{ms} ms"));
+    }
+
+    /// Latency milestone with an absolute offset from speech-final.
+    pub fn timing_at(&mut self, label: &str, since_final_ms: u64) {
+        self.lines
+            .push(format!("  timing: {label} +{since_final_ms} ms (from speech-final)"));
+    }
+
     /// Record an executed action (local fast-path or streamed).
     pub fn action(&mut self, tool: &str, args: &serde_json::Value, source: ActionSource) {
         let args_s = redact(&args.to_string());
