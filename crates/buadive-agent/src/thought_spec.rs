@@ -244,8 +244,9 @@ impl ThoughtSpeculator {
 
 /// Canonical deduplication key matching `SpeculativeHint::ReversibleNav::dedup_key` so
 /// `harness.rs` never double-runs an action already executed from a thought commitment.
+/// Prefer `crate::gate::semantic_action_fingerprint` when available — this stays aligned.
 pub fn reversible_nav_dedup_key(tool: &str, args: &serde_json::Value) -> Option<String> {
-    match tool {
+    crate::gate::semantic_action_fingerprint(tool, args).or_else(|| match tool {
         "open_url" => args
             .get("url")
             .and_then(|v| v.as_str())
@@ -255,7 +256,7 @@ pub fn reversible_nav_dedup_key(tool: &str, args: &serde_json::Value) -> Option<
             .and_then(|v| v.as_str())
             .map(|t| format!("switch_tab:{}", t.trim().to_ascii_lowercase())),
         _ => None,
-    }
+    })
 }
 
 fn strip_urls(s: &str) -> String {

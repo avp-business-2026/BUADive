@@ -47,6 +47,8 @@ pub enum ControllerDecision {
     WaitForSpeech { reason: String },
     /// Hold pending actions while resolving a pause or correction ("Wait", "Actually...").
     Hold { reason: String },
+    /// Short post-run protest / correction — stop and ask what to do instead (no desktop mutation).
+    Clarify { message: String },
     /// Answer a status query ("What's left?") directly from the TaskRecord without mutating desktop.
     AnswerStatus,
     /// High-confidence, eligible, reversible local action (ready to run once readiness is verified).
@@ -164,6 +166,18 @@ pub fn decide_with_context(
     if trimmed.is_empty() {
         return ControllerDecision::WaitForSpeech {
             reason: "Empty utterance.".into(),
+        };
+    }
+
+    // Short corrective protests ("not all tabs", "no", "stop", "don't") must not become
+    // new destructive goals — clarify / stop instead of closing or deleting anything.
+    if crate::agenda::is_standalone_protest(trimmed) {
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("stop") || low.contains("cancel") || low.contains("abort") {
+            return ControllerDecision::Stop;
+        }
+        return ControllerDecision::Clarify {
+            message: "Stopped — that sounded like a correction. What should I do instead?".into(),
         };
     }
 
@@ -972,6 +986,29 @@ mod tests {
             decide(&SteerEvent::voice_final("What's left?", 2), Some(&snap), None),
             ControllerDecision::AnswerStatus
         );
+    }
+
+    #[test]
+    fn post_run_protests_clarify_or_stop_without_desktop_actions() {
+        match decide(&SteerEvent::voice_final("Not all tabs, ah.", 4), None, None) {
+            ControllerDecision::Clarify { message } => {
+                assert!(message.to_ascii_lowercase().contains("correction") || message.contains("instead"));
+            }
+            other => panic!("expected Clarify, got {other:?}"),
+        }
+        assert!(matches!(
+            decide(&SteerEvent::voice_final("stop", 1), None, None),
+            ControllerDecision::Stop
+        ));
+        assert!(matches!(
+            decide(&SteerEvent::voice_final("no", 1), None, None),
+            ControllerDecision::Clarify { .. }
+        ));
+        // Constructive replacement still plans.
+        assert!(!matches!(
+            decide(&SteerEvent::voice_final("no, open Calculator", 4), None, None),
+            ControllerDecision::Clarify { .. } | ControllerDecision::Stop
+        ));
     }
 }
 

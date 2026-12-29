@@ -1,5 +1,6 @@
 pub mod app_command;
 pub mod app_notes;
+pub mod command_log;
 pub mod config;
 pub mod indonesian;
 pub mod memory;
@@ -12,6 +13,10 @@ pub mod trace;
 
 pub use app_command::AppCommand;
 pub use app_notes::{sanitize_note_line, AppNoteEntry, AppNotesStore};
+pub use command_log::{
+    command_log_dir, command_log_display_path, command_log_path, ActionSource, CommandLogEntry,
+    COMMAND_LOG_ROTATE_BYTES,
+};
 pub use config::{
     default_excluded_apps, find_moonshine_medium, is_excluded_app, moonshine_medium_installed,
     AppConfig, ByokConfig, Dive4ExperimentsConfig, HotkeyConfig, NotchMode, ProviderKind,

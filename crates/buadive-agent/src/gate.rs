@@ -3,6 +3,7 @@
 //! Enforces strict safety & freshness invariants right before EVERY desktop action:
 //! - Cancel-generation fencing (late responses from old generations can NEVER act)
 //! - `(run_id, plan_revision, seq)` deduplication (streamed actions are NEVER replayed on final echo)
+//! - Semantic fingerprint dedupe across local fast-path + streamed/planned re-plans (same utterance)
 //! - Provider readiness gating (unknown/failed readiness holds desktop actions)
 //! - Navigation invalidation barrier (element IDs from before navigation cannot dispatch until DOM refreshes)
 //! - Window & target-identity binding checks
@@ -74,6 +75,8 @@ pub enum GateVerdict {
         got: u64,
     },
     RejectDuplicate(ActionKey),
+    /// Same semantic action (e.g. open_app Chrome, cmd+w) already ran this utterance/run.
+    RejectSemanticDuplicate(String),
     HoldReadinessUnknown,
     HoldNavigationBarrier {
         reason: String,
@@ -100,6 +103,106 @@ pub struct GateStats {
     pub window_mismatch_rejected: usize,
 }
 
+/// Normalize app / tab target names so "Google Chrome", "chrome", and "Google Chrome.app"
+/// collapse to one fingerprint.
+fn normalize_target_name(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(stripped) = s.strip_suffix(".app") {
+        s = stripped.to_string();
+    }
+    if let Some(stripped) = s.strip_prefix("google ") {
+        s = stripped.to_string();
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalize_hotkey(keys: &str) -> String {
+    keys.trim()
+        .to_ascii_lowercase()
+        .replace("command", "cmd")
+        .replace("control", "ctrl")
+        .replace(' ', "")
+}
+
+/// Idempotent browser/desktop hotkeys that must fire at most once per utterance/run
+/// unless the model explicitly asks for a counted repeat (not used for close-tab).
+fn is_once_per_run_hotkey(keys: &str) -> bool {
+    let k = normalize_hotkey(keys);
+    matches!(
+        k.as_str(),
+        "cmd+w"
+            | "ctrl+w"
+            | "cmd+t"
+            | "ctrl+t"
+            | "cmd+["
+            | "alt+left"
+            | "cmd+]"
+            | "alt+right"
+            | "cmd+r"
+            | "ctrl+r"
+            | "cmd+shift+t"
+            | "ctrl+shift+t"
+    )
+}
+
+/// Semantic fingerprint for actions that must not re-run after a local fast-path or earlier
+/// streamed step in the same run (partial re-plans / final echo / duplicate model steps).
+pub fn semantic_action_fingerprint(tool: &str, args: &Value) -> Option<String> {
+    match tool {
+        "open_app" => args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("target"))
+            .and_then(|v| v.as_str())
+            .map(|a| format!("open_app:{}", normalize_target_name(a))),
+        "open_url" => args
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(|u| {
+                format!(
+                    "open_url:{}",
+                    u.trim().trim_end_matches('/').to_ascii_lowercase()
+                )
+            }),
+        "switch_tab" => args
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(|t| format!("switch_tab:{}", normalize_target_name(t))),
+        "focus_window" => args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .or_else(|| args.get("title"))
+            .and_then(|v| v.as_str())
+            .map(|a| format!("focus_window:{}", normalize_target_name(a))),
+        "hotkey" => args.get("keys").and_then(|v| v.as_str()).and_then(|keys| {
+            let norm = normalize_hotkey(keys);
+            if is_once_per_run_hotkey(&norm) {
+                Some(format!("hotkey:{norm}"))
+            } else {
+                None
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// True for hotkeys that close every tab or quit the app — never valid for a single-tab close goal.
+pub fn is_close_all_or_quit_hotkey(keys: &str) -> bool {
+    matches!(
+        normalize_hotkey(keys).as_str(),
+        "cmd+shift+w" | "ctrl+shift+w" | "cmd+q" | "alt+f4"
+    )
+}
+
+/// Canonical single-tab close chord (never shift+w / quit).
+pub fn single_tab_close_hotkey() -> String {
+    if cfg!(target_os = "macos") {
+        "cmd+w".into()
+    } else {
+        "ctrl+w".into()
+    }
+}
+
 /// Owns dispatch authorization, deduplication, generation fencing, and navigation barriers
 /// for all local, streamed, and buffered desktop actions.
 #[derive(Debug, Default)]
@@ -108,6 +211,8 @@ pub struct ExecutionGate {
     dom_generation: u64,
     nav_dirty: bool,
     executed_keys: HashSet<ActionKey>,
+    /// Semantic fingerprints already dispatched this run (spans plan revisions + local/streamed).
+    executed_semantic: HashSet<String>,
     attempted_consequential: HashSet<String>,
     stats: GateStats,
 }
@@ -170,6 +275,19 @@ impl ExecutionGate {
         self.executed_keys.contains(key)
     }
 
+    /// True when a semantically identical action already ran this utterance/run.
+    pub fn already_semantic(&self, tool: &str, args: &Value) -> bool {
+        semantic_action_fingerprint(tool, args)
+            .is_some_and(|fp| self.executed_semantic.contains(&fp))
+    }
+
+    /// Record a semantic fingerprint without a full gate commit (e.g. thought-nav precommit).
+    pub fn note_semantic(&mut self, tool: &str, args: &Value) {
+        if let Some(fp) = semantic_action_fingerprint(tool, args) {
+            self.executed_semantic.insert(fp);
+        }
+    }
+
     /// Evaluates every pre-dispatch invariant in strict priority order.
     pub fn check_and_commit(&mut self, req: &DispatchCheck<'_>) -> GateVerdict {
         // 1. Cancel-generation fencing (highest priority — late responses from old generations CANNOT act)
@@ -185,6 +303,14 @@ impl ExecutionGate {
         if self.executed_keys.contains(&req.key) {
             self.stats.duplicate_rejected += 1;
             return GateVerdict::RejectDuplicate(req.key.clone());
+        }
+
+        // 2b. Semantic fingerprint across local fast-path + streamed/planned re-plans
+        if let Some(fp) = semantic_action_fingerprint(req.tool, req.args) {
+            if self.executed_semantic.contains(&fp) {
+                self.stats.duplicate_rejected += 1;
+                return GateVerdict::RejectSemanticDuplicate(fp);
+            }
         }
 
         // 3. Provider readiness contract: hold desktop actions if readiness is unknown
@@ -242,8 +368,11 @@ impl ExecutionGate {
             }
         }
 
-        // Commit dispatch key & mark navigation barrier if this action navigates
+        // Commit dispatch key, semantic fingerprint, & mark navigation barrier if this action navigates
         self.executed_keys.insert(req.key.clone());
+        if let Some(fp) = semantic_action_fingerprint(req.tool, req.args) {
+            self.executed_semantic.insert(fp);
+        }
         if is_navigation_tool(req.tool) {
             self.nav_dirty = true;
         }
@@ -442,5 +571,156 @@ mod tests {
             consequential_authorized: true,
         });
         assert!(matches!(v_retry, GateVerdict::HoldUncertainDelivery { .. }));
+    }
+
+    #[test]
+    fn semantic_dedupe_blocks_local_then_streamed_open_app_and_hotkeys() {
+        let mut gate = ExecutionGate::new();
+        let rev1 = gate.next_plan_revision();
+        let open_args = json!({"app": "Google Chrome"});
+        let v1 = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev1,
+                seq: 1,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "open_app",
+            args: &open_args,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert_eq!(v1, GateVerdict::Allow);
+
+        // Streamed duplicate under a new plan revision / seq must still be rejected.
+        let rev2 = gate.next_plan_revision();
+        let open_args2 = json!({"app": "chrome"});
+        let v2 = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev2,
+                seq: 1,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "open_app",
+            args: &open_args2,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert!(matches!(v2, GateVerdict::RejectSemanticDuplicate(_)));
+
+        let tab = json!({"keys": if cfg!(target_os = "macos") { "cmd+t" } else { "ctrl+t" }});
+        let v_tab = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev2,
+                seq: 2,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "hotkey",
+            args: &tab,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert_eq!(v_tab, GateVerdict::Allow);
+
+        let v_tab2 = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev2,
+                seq: 3,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "hotkey",
+            args: &tab,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert!(matches!(v_tab2, GateVerdict::RejectSemanticDuplicate(_)));
+    }
+
+    #[test]
+    fn close_tab_hotkey_is_once_per_run_and_helpers_reject_close_all() {
+        assert!(is_close_all_or_quit_hotkey("cmd+shift+w"));
+        assert!(is_close_all_or_quit_hotkey("ctrl+shift+w"));
+        assert!(is_close_all_or_quit_hotkey("cmd+q"));
+        assert!(!is_close_all_or_quit_hotkey("cmd+w"));
+        assert!(!is_close_all_or_quit_hotkey("ctrl+w"));
+        assert_eq!(
+            single_tab_close_hotkey(),
+            if cfg!(target_os = "macos") {
+                "cmd+w"
+            } else {
+                "ctrl+w"
+            }
+        );
+
+        let mut gate = ExecutionGate::new();
+        let rev = gate.next_plan_revision();
+        let close = json!({"keys": single_tab_close_hotkey()});
+        let v_ok = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev,
+                seq: 1,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "hotkey",
+            args: &close,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert_eq!(v_ok, GateVerdict::Allow);
+        assert!(gate.already_semantic("hotkey", &close));
+
+        let v_dup = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r1".into(),
+                plan_revision: rev,
+                seq: 2,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "hotkey",
+            args: &close,
+            bound_window: None,
+            current_window: None,
+            consequential_authorized: false,
+        });
+        assert!(matches!(v_dup, GateVerdict::RejectSemanticDuplicate(_)));
+    }
+
+    #[test]
+    fn fingerprints_normalize_chrome_app_names() {
+        assert_eq!(
+            semantic_action_fingerprint("open_app", &json!({"app": "Google Chrome"})),
+            semantic_action_fingerprint("open_app", &json!({"app": "chrome"}))
+        );
+        assert_eq!(
+            semantic_action_fingerprint("hotkey", &json!({"keys": "Cmd + W"})),
+            Some("hotkey:cmd+w".into())
+        );
     }
 }

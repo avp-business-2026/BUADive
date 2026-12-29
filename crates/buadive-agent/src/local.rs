@@ -152,6 +152,9 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
         "dia" | "dia browser" => Some("Dia"),
+        "chrome" | "google chrome" | "googlechrome" => Some("Google Chrome"),
+        "safari" => Some("Safari"),
+        "firefox" | "mozilla firefox" => Some("Firefox"),
         _ => None,
     }
 }
@@ -328,10 +331,19 @@ pub fn launch_with_catalog_state(
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);
     }
-    // CRITICAL: instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl+w)
-    // MUST ONLY fire on a finalized utterance! On a live partial ("Now go back."), the user may
-    // still be saying "...to WhatsApp", so firing alt+left mid-sentence breaks the current tab!
-    if let Some(action) = instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten()) {
+    // Instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl/cmd+w).
+    // Exact-match complete phrases may fire on a live partial ("open new tab") because the
+    // matcher is exhaustive — unfinished speech like "open new tab and" will not match.
+    // Ambiguous prefixes ("go back" mid "go back to WhatsApp") still require is_final when
+    // the phrase could be extended; we only allow partial fire for tab open/close + undo family.
+    if let Some(action) = instant_scroll(&cmd).or_else(|| {
+        let hotkey = instant_nav_hotkey(&cmd);
+        if is_final {
+            hotkey
+        } else {
+            hotkey.filter(|_| is_safe_partial_hotkey_cmd(&cmd))
+        }
+    }) {
         return Some(action);
     }
     // Finalized bare well-known site/app utterance (e.g. user says "LinkedIn." or "Excalidraw."
@@ -436,9 +448,13 @@ pub fn launch_with_catalog_state(
         "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
-        | "terminal" | "powershell" => {
+        | "terminal" | "powershell" | "chrome" | "google chrome" | "googlechrome" | "safari"
+        | "firefox" | "mozilla firefox" => {
             let app_key = match name {
                 "ms paint" | "microsoft paint" => "paint",
+                "chrome" | "google chrome" | "googlechrome" => "Google Chrome",
+                "safari" => "Safari",
+                "firefox" | "mozilla firefox" => "Firefox",
                 other => other,
             };
             Some(("open_app", json!({"app": app_key})))
@@ -544,6 +560,66 @@ fn key(letter: &str) -> String {
     format!("{}+{letter}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
 }
 
+/// Single active-tab close — always cmd/ctrl+w, never shift+w / quit.
+fn close_one_tab_action() -> (&'static str, Value) {
+    ("hotkey", json!({"keys": crate::gate::single_tab_close_hotkey()}))
+}
+
+/// Exact phrases safe to run on a streaming partial (cannot be a prefix of a longer nav).
+fn is_safe_partial_hotkey_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "close tab"
+            | "close this tab"
+            | "close the tab"
+            | "close a tab"
+            | "close one tab"
+            | "close just one tab"
+            | "close just the tab"
+            | "new tab"
+            | "open new tab"
+            | "open a new tab"
+            | "open the new tab"
+            | "refresh"
+            | "reload"
+            | "undo"
+            | "redo"
+            | "copy"
+            | "paste"
+            | "cut"
+            | "select all"
+            | "save"
+    )
+}
+
+/// True when the utterance asks to close only the active tab (not all / quit).
+pub fn is_single_tab_close_goal(goal: &str) -> bool {
+    let cmd = command(goal);
+    matches!(
+        cmd.as_str(),
+        "close tab"
+            | "close this tab"
+            | "close the tab"
+            | "close a tab"
+            | "close one tab"
+            | "close just one tab"
+            | "close just the tab"
+            | "close this one tab"
+            | "close only one tab"
+            | "close only the tab"
+            | "close only this tab"
+    ) || (
+        cmd.contains("close")
+            && cmd.contains("tab")
+            && !cmd.contains("all")
+            && !cmd.contains("every")
+            && !cmd.contains("other")
+            && !cmd.contains("window")
+            && !cmd.contains("app")
+            && cmd.split_whitespace().count() <= 6
+    )
+}
+
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
 /// window, and volume/media hotkeys.
 fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
@@ -553,8 +629,20 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "refresh" | "reload" | "refresh page" | "reload page" | "refresh this page" | "reload this page" => {
             Some(("hotkey", json!({"keys": key("r")})))
         }
-        "close tab" | "close this tab" => Some(("hotkey", json!({"keys": key("w")}))),
-        "new tab" | "open new tab" | "open a new tab" => Some(("hotkey", json!({"keys": key("t")}))),
+        "close tab"
+        | "close this tab"
+        | "close the tab"
+        | "close a tab"
+        | "close one tab"
+        | "close just one tab"
+        | "close just the tab"
+        | "close this one tab"
+        | "close only one tab"
+        | "close only the tab"
+        | "close only this tab" => Some(close_one_tab_action()),
+        "new tab" | "open new tab" | "open a new tab" | "open the new tab" => {
+            Some(("hotkey", json!({"keys": key("t")})))
+        }
         "next tab" | "switch to next tab" => Some(("hotkey", json!({"keys": "ctrl+tab"}))),
         "previous tab" | "prev tab" | "last tab" | "switch to previous tab" => {
             Some(("hotkey", json!({"keys": "ctrl+shift+tab"})))
@@ -789,6 +877,19 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
     None
 }
 
+fn text_has_trailing_conjunction(goal: &str) -> bool {
+    let low = goal
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    [
+        " and", " then", " а потом", " и потом", " и", " потом", " затем", " وبعدين",
+        " وبعد ذلك", " ثم", " و", ",", "،",
+    ]
+    .iter()
+    .any(|suffix| low.ends_with(suffix))
+}
+
 /// Dispatches unambiguous launches immediately — including mid-sentence prefixes like
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
@@ -804,10 +905,28 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
         return Some(special);
     }
     if let Some((tool, args)) = launch_with_catalog_state(&input.text, input.is_final, apps) {
+        // Only treat a partial as "more speech coming" when the text itself looks unfinished
+        // (conjunction / incomplete object). A complete "open Google Chrome" partial must finish
+        // after the local launch — otherwise the planner streams a duplicate open_app.
+        // Linux DirectLocal early-nav (YouTube/GitHub) still marks trailing so the harness can
+        // wait for the rest of the utterance after the speculative open.
+        #[cfg(target_os = "linux")]
+        let linux_early_nav = input.signal == buadive_core::SteerSignal::DirectLocal
+            && tool == "open_url"
+            && matches!(
+                args.get("url").and_then(|v| v.as_str()),
+                Some("https://www.youtube.com/" | "https://github.com/")
+            );
+        #[cfg(not(target_os = "linux"))]
+        let linux_early_nav = false;
+        let trailing = !input.is_final
+            && (crate::agenda::unfinished_request(&input.text)
+                || text_has_trailing_conjunction(&input.text)
+                || linux_early_nav);
         return Some(LocalLaunch {
             tool,
             args,
-            has_trailing_clause: !input.is_final,
+            has_trailing_clause: trailing,
         });
     }
     if let Some(yt) = youtube_search_launch(&input.text, input.is_final) {
@@ -1281,6 +1400,68 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_tab_maps_to_single_tab_hotkey_never_close_all() {
+        let expected = crate::gate::single_tab_close_hotkey();
+        for phrase in [
+            "close tab",
+            "close the tab",
+            "close this tab",
+            "close just one tab",
+            "close one tab",
+            "close only this tab",
+            "Can you close just one tab?",
+            "close the tab.",
+        ] {
+            let launch = early_launch(
+                &buadive_core::SteerEvent::voice_final(phrase, phrase.split_whitespace().count()),
+                None,
+            )
+            .unwrap_or_else(|| panic!("expected local close for {phrase}"));
+            assert_eq!(launch.tool, "hotkey", "{phrase}");
+            assert_eq!(launch.args["keys"], expected, "{phrase}");
+            assert!(!crate::gate::is_close_all_or_quit_hotkey(
+                launch.args["keys"].as_str().unwrap()
+            ));
+            assert!(is_single_tab_close_goal(phrase), "{phrase}");
+        }
+        // Must not treat close-all as the single-tab fast path.
+        assert!(instant_nav_hotkey("close all tabs").is_none());
+        assert!(!is_single_tab_close_goal("close all tabs"));
+    }
+
+    #[test]
+    fn open_new_tab_fires_once_chord_even_on_partial() {
+        let expected = key("t");
+        for phrase in ["open new tab", "Can you open new tab?", "open a new tab"] {
+            let partial = buadive_core::SteerEvent::voice_partial(
+                phrase,
+                phrase,
+                phrase.split_whitespace().count(),
+            );
+            let launch = early_launch(&partial, None).expect(phrase);
+            assert_eq!(launch.tool, "hotkey");
+            assert_eq!(launch.args["keys"], expected);
+            assert!(!launch.has_trailing_clause);
+        }
+    }
+
+    #[test]
+    fn complete_open_chrome_partial_does_not_claim_trailing_clause() {
+        let partial = buadive_core::SteerEvent::voice_partial(
+            "Can you open Google Chrome?",
+            "Can you open Google Chrome?",
+            5,
+        );
+        let launch = early_launch(&partial, None).expect("chrome");
+        assert_eq!(launch.tool, "open_app");
+        assert!(
+            !launch.has_trailing_clause,
+            "complete open-app partial must finish locally without LLM duplicate"
+        );
+    }
+
     #[test]
     fn location_questions_highlight_one_visible_match_without_opening_it() {
         let make = |name: &str, top| serde_json::from_value::<buadive_uia::UiNode>(json!({

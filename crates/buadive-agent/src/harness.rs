@@ -1,16 +1,20 @@
 use crate::agenda::{self, Change, Paused};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
-use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
+use crate::gate::{
+    is_close_all_or_quit_hotkey, single_tab_close_hotkey, ActionKey, DispatchCheck, ExecutionGate,
+    GateVerdict, WindowBinding,
+};
 use crate::lens_flow::resolve_lens_selection;
 use crate::prepare::SessionPreparer;
 use crate::task_record::{SendAuthVerdict, TaskRecord};
 use crate::verify::VerificationTracker;
 use anyhow::Result;
 use buadive_core::{
-    diagnose_provider_error, diagnose_slow_turn, fnv1a_64, AppConfig, AttemptOutcome, AttemptSpan,
-    CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, RunTrace, SteerEvent,
-    SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore, VerificationState,
+    diagnose_provider_error, diagnose_slow_turn, fnv1a_64, ActionSource, AppConfig, AttemptOutcome,
+    AttemptSpan, CommandLogEntry, CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry,
+    RunTrace, SteerEvent, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
+    VerificationState,
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
@@ -411,6 +415,17 @@ impl AgentHarness {
             &input.text, cfg.provider.id(), &cfg.model, cfg.reasoning_effort.as_str(),
         )), 0));
         *guard_run_id.write() = Some(run_id.clone());
+        let mut cmd_log = Some(CommandLogEntry::begin(
+            &input.text,
+            cfg.provider.id(),
+            &cfg.model,
+            &input.text,
+        ));
+        if !input.is_final {
+            if let Some(log) = cmd_log.as_mut() {
+                log.partial_chunk(&input.text);
+            }
+        }
         let attempt_id = self.traces.start_attempt(
             &run_id,
             CorrelationIds {
@@ -1008,6 +1023,12 @@ impl AgentHarness {
             }
             steps_taken += 1;
             let step = offset + steps_taken;
+            if let Some(log) = cmd_log.as_mut() {
+                // Every partial chunk that reaches a planning round is recorded for the command log.
+                if !input.is_final {
+                    log.partial_chunk(&input.text);
+                }
+            }
             if self.hub.is_cancelled() {
                 final_summary = "Cancelled by user.".into();
                 self.traces.push_event(
@@ -1321,6 +1342,20 @@ impl AgentHarness {
                         );
                         break;
                     }
+                    ControllerDecision::Clarify { message } => {
+                        final_success = true;
+                        final_summary = message.clone();
+                        self.traces.push_event(
+                            &run_id,
+                            TraceEvent::new(
+                                step,
+                                TraceEventKind::LocalDecision,
+                                "Correction / clarify (no action)",
+                                message,
+                            ),
+                        );
+                        break;
+                    }
                     ControllerDecision::Hold { reason } => {
                         task_record.hold_outgoing_draft();
                         self.hub.set_paused(true);
@@ -1624,6 +1659,7 @@ impl AgentHarness {
                 if let Some(launch) = direct {
                     let tool = launch.tool;
                     let mut args = launch.args;
+                    sanitize_hotkey_args_for_goal(&input.text, tool, &mut args);
                     if tool == "type_text" {
                         if let Some(snap) = &last_snap {
                             if let Err(reason) = controller::bind_reply_draft(&input.text, snap, &mut args) {
@@ -1737,6 +1773,9 @@ impl AgentHarness {
                     }
                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ToolCall,
                         format!("Local · {tool}"), "").with_tool(tool, args.clone()));
+                    if let Some(log) = cmd_log.as_mut() {
+                        log.action(tool, &args, ActionSource::LocalFastPath);
+                    }
                     // Standalone local mini-actions (scroll, pause/play, hotkey, direct click with no
                     // trailing clause) don't need a 400-700ms post-action CV+UIA capture — finish in ~15-35ms!
                     // Race against live Stop or mid-action hard interruption (Discard/Replace/Interrupt)
@@ -1927,9 +1966,7 @@ impl AgentHarness {
                                 }
                             }
                             #[cfg(not(target_os = "linux"))]
-                            let mut redirected = if verified_scroll {
-                                !crate::local::is_scroll_command(&input.text)
-                            } else { has_trailing || local_steered_in_flight || tool == "scroll" };
+                            let mut redirected = false;
                             #[cfg(target_os = "linux")]
                             let mut redirected = false;
                             while let Ok(ev) = steer_rx.try_recv() {
@@ -1947,19 +1984,32 @@ impl AgentHarness {
                                     redirected = true;
                                 }
                             }
-                            #[cfg(target_os = "linux")]
                             {
-                                // Partial launches conservatively assume more speech will follow.
-                                // Only retire that assumption if the finalized command is exactly
-                                // the single action we already performed.
+                                // Partial launches may assume more speech will follow. Retire that
+                                // when the finalized (or already-complete) command is exactly the
+                                // single action we performed — otherwise macOS used to keep the LLM
+                                // turn alive and stream a duplicate open_app / hotkey.
+                                #[cfg(target_os = "linux")]
                                 let confirmed_launch = started_on_partial && input.is_final && !has_more
                                     && !local_steered_in_flight && !redirected
                                     && crate::local::early_launch(&input, Some(&self.executor.apps))
                                         .is_some_and(|a| !a.has_trailing_clause && a.tool == tool && a.args == args);
+                                #[cfg(not(target_os = "linux"))]
+                                let confirmed_launch = !local_steered_in_flight && !redirected
+                                    && (!has_trailing
+                                        || crate::local::early_launch(&input, Some(&self.executor.apps))
+                                            .is_some_and(|a| {
+                                                !a.has_trailing_clause && a.tool == tool && a.args == args
+                                            }));
                                 redirected |= if verified_scroll {
-                                    !jev_route && !crate::local::is_scroll_command(&input.text)
+                                    #[cfg(target_os = "linux")]
+                                    { !jev_route && !crate::local::is_scroll_command(&input.text) }
+                                    #[cfg(not(target_os = "linux"))]
+                                    { !crate::local::is_scroll_command(&input.text) }
                                 } else {
-                                    (has_trailing && !confirmed_launch) || local_steered_in_flight || tool == "scroll"
+                                    (has_trailing && !confirmed_launch)
+                                        || local_steered_in_flight
+                                        || tool == "scroll"
                                 };
                             }
                             if redirected {
@@ -3287,6 +3337,12 @@ impl AgentHarness {
                         };
                         #[cfg(not(target_os = "linux"))]
                         let (ready, bound, current): (bool, Option<WindowBinding>, Option<WindowBinding>) = (true, None, None);
+                        let mut stream_args = s_act.step.args.clone();
+                        sanitize_hotkey_args_for_goal(&input.text, &s_act.step.tool, &mut stream_args);
+                        // Skip semantic duplicates of a local fast-path / earlier stream (e.g. open_app).
+                        if exec_gate.already_semantic(&s_act.step.tool, &stream_args) {
+                            continue;
+                        }
                         // D4.1 §4: Re-check intent generation right before streamed native dispatch!
                         if plan_revised
                             || exec_gate.check_intent_generation(
@@ -3303,7 +3359,7 @@ impl AgentHarness {
                             action_dom_generation: exec_gate.dom_generation(),
                             provider_ready: ready,
                             tool: &s_act.step.tool,
-                            args: &s_act.step.args,
+                            args: &stream_args,
                             bound_window: bound.as_ref(),
                             current_window: current.as_ref(),
                             consequential_authorized: false,
@@ -3315,6 +3371,9 @@ impl AgentHarness {
                             early.sent.push(s_act.step.clone());
                             stream_guard.note_dispatched(&s_act.step);
                             streamed_actions_count += 1;
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.action(&s_act.step.tool, &stream_args, ActionSource::Streamed);
+                            }
                             if !first_dispatch_recorded {
                                 first_dispatch_recorded = true;
                                 let d_ms = started.elapsed().as_millis() as u64;
@@ -3339,7 +3398,7 @@ impl AgentHarness {
                                 .executor
                                 .execute_batch_step(
                                     &s_act.step.tool,
-                                    &s_act.step.args,
+                                    &stream_args,
                                     last_snap.as_ref(),
                                     &cfg,
                                     !game_direction,
@@ -4286,6 +4345,7 @@ impl AgentHarness {
                     // scroll (<0.1ms), and Blender hotkey (~25ms) saves & restores the user's
                     // physical cursor immediately so the user keeps full independent cursor control!
                     for (idx, mut planned) in batch_steps.into_iter().enumerate() {
+                        sanitize_hotkey_args_for_goal(&input.text, &planned.tool, &mut planned.args);
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -4293,7 +4353,9 @@ impl AgentHarness {
                             plan_revision: turn_plan_rev,
                             seq: step_seq,
                         };
-                        if exec_gate.already_executed(&step_key) {
+                        if exec_gate.already_executed(&step_key)
+                            || exec_gate.already_semantic(&planned.tool, &planned.args)
+                        {
                             continue;
                         }
                         if planned.tool != "done" {
@@ -4335,6 +4397,9 @@ impl AgentHarness {
                             };
                             match verdict {
                                 GateVerdict::Allow => {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.action(&planned.tool, &planned.args, ActionSource::Planned);
+                                    }
                                     // Only use speculative first_press when the page/tab has NOT
                                     // changed via an earlier streamed navigation or DOM update!
                                     if idx == 0
@@ -4365,7 +4430,8 @@ impl AgentHarness {
                                     aborted = true;
                                     break;
                                 }
-                                GateVerdict::RejectDuplicate(_) => continue,
+                                GateVerdict::RejectDuplicate(_)
+                                | GateVerdict::RejectSemanticDuplicate(_) => continue,
                                 GateVerdict::HoldNavigationBarrier { reason }
                                 | GateVerdict::HoldAuthorizationRequired { reason }
                                 | GateVerdict::HoldUncertainDelivery { reason } => {
@@ -5480,6 +5546,10 @@ impl AgentHarness {
             }
         }
 
+        if let Some(log) = cmd_log.take() {
+            log.finish(final_success, &final_summary);
+        }
+
         Ok(AgentRunOutcome {
             latest_input: input,
             run_id,
@@ -5801,9 +5871,26 @@ fn is_explicit_correction(text: &str) -> bool {
         "wait no",
         "no, ",
         "no ",
+        "not all",
+        "don't ",
+        "dont ",
     ]
     .iter()
     .any(|p| lower.starts_with(p))
+        || matches!(lower.as_str(), "stop" | "no" | "don't" | "dont" | "not all tabs")
+}
+
+/// Remap close-all / quit hotkeys to a single-tab close when the goal is clearly one tab.
+fn sanitize_hotkey_args_for_goal(goal: &str, tool: &str, args: &mut serde_json::Value) {
+    if tool != "hotkey" {
+        return;
+    }
+    let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if crate::local::is_single_tab_close_goal(goal) && is_close_all_or_quit_hotkey(keys) {
+        args["keys"] = serde_json::Value::String(single_tab_close_hotkey());
+    }
 }
 
 fn merge_voice_clauses(existing: &str, addition: &str) -> String {

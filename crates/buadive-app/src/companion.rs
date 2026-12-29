@@ -3392,6 +3392,29 @@ fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     ),
             )
             .child(
+                line().pt(8.).child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("Command log")
+                                .font(inter_style(13.0, 500.0).lh(16.0))
+                                .color(text_primary()),
+                        )
+                        .child(
+                            text(format!(
+                                "Append-only spoken/typed command history (no API keys): {}",
+                                buadive_core::command_log_display_path()
+                            ))
+                            .font(inter_style(11.5, 400.0).lh(15.0))
+                            .color(text_dim())
+                            .wrap(),
+                        ),
+                ),
+            )
+            .child(
                 line().pt(8.)
                     .child(
                         col()

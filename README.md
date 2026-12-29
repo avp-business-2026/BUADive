@@ -166,6 +166,8 @@ Voice commands leave out videos and other sound playing on the Mac. To leave out
 
 What differs on a Mac: the notch sits at the top of the main display, below the camera housing if there is one. Clicking the menu bar icon toggles the mic, and right-clicking it opens or quits the app. **Close to tray** is called **Close to menu bar**. Settings live in `~/Library/Application Support/BUADive-Computer`. A click that Accessibility can't perform moves the pointer and puts it back. Shortcuts are typed by key position on a US layout.
 
+Every spoken or typed command is appended to a human-readable log at `~/Library/Application Support/BUADive-Computer/logs/commands.log` (rotated near 5 MB). Each block records the transcript (including partials that triggered planning), parsed goal, provider/model, actions (local fast-path vs streamed) with results, and final success/failure with duration. API keys are never written.
+
 ### Wake word → start listening (macOS / Linux)
 
 A wake-word script (for example “Hey Friday”) can open the mic without toggling it off:
