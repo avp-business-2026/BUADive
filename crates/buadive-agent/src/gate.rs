@@ -165,6 +165,11 @@ pub fn semantic_action_fingerprint(tool: &str, args: &Value) -> Option<String> {
             .or_else(|| args.get("target"))
             .and_then(|v| v.as_str())
             .map(|a| format!("open_app:{}", normalize_target_name(a))),
+        "quit_app" => args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .and_then(|v| v.as_str())
+            .map(|a| format!("quit_app:{}", normalize_target_name(a))),
         "open_url" => args
             .get("url")
             .and_then(|v| v.as_str())

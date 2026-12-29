@@ -417,10 +417,18 @@
       "settle_ms": 2500,
       "expect": [
         {
+          "type": "log_action_tool_any",
+          "tools": ["quit_app"]
+        },
+        {
           "type": "log_action_once_destructive"
         },
         {
           "type": "no_duplicate_destructive"
+        },
+        {
+          "type": "no_action_tool",
+          "tools": ["open_app", "window_control"]
         }
       ],
       "setup": [
@@ -2417,6 +2425,71 @@
         {
           "say": "Quit Terminal",
           "settle_ms": 1000
+        }
+      ]
+    },
+    {
+      "id": "reg-noise-years-ago",
+      "say": "At least 10 years ago.",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        },
+        {
+          "type": "no_action_tool",
+          "tools": ["open_url", "list_files", "open_app"]
+        }
+      ]
+    },
+    {
+      "id": "reg-quit-calculator-local",
+      "say": "Quit Calculator",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["quit_app"]
+        },
+        {
+          "type": "no_action_tool",
+          "tools": ["open_app", "window_control"]
+        },
+        {
+          "type": "log_action_once_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "reg-open-calculator-fast",
+      "say": "Open Calculator",
+      "category": "open_app",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app"]
+        },
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
         }
       ]
     }

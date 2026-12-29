@@ -7,6 +7,101 @@ use serde_json::Value;
 /// Shown once when Accessibility (or equivalent) is missing — do not loop into System Settings.
 pub const ACCESSIBILITY_HELP: &str = "Accessibility permission is off. Open System Settings > Privacy & Security > Accessibility, enable the app running BUA Dive, then restart it.";
 
+/// Desktop imperatives / request verbs that make a final transcript actionable.
+const ACTION_VERBS: &[&str] = &[
+    "open", "launch", "start", "run", "go", "click", "tap", "press", "type", "write", "search",
+    "find", "show", "list", "play", "pause", "scroll", "switch", "focus", "close", "quit", "exit",
+    "force", "delete", "remove", "draw", "drag", "drop", "copy", "paste", "cut", "undo", "redo",
+    "save", "send", "read", "highlight", "annotate", "minimize", "maximize", "restore", "zoom",
+    "mute", "unmute", "volume", "next", "previous", "back", "forward", "refresh", "reload",
+    "create", "make", "new", "move", "rename", "download", "upload", "install", "stop", "cancel",
+    "wait", "look", "select", "check", "uncheck", "toggle", "expand", "collapse", "reply",
+];
+
+/// Non-imperative English fragments that must be no-ops (e.g. "At least 10 years ago.").
+/// Bare known sites/apps ("LinkedIn.") are handled by `local::early_launch` and are not noise.
+pub fn is_non_imperative_fragment(text: &str) -> bool {
+    if is_noise_utterance(text) {
+        return true;
+    }
+    let raw = text.trim().trim_end_matches(['.', '!', '?', ',']);
+    if raw.is_empty() {
+        return true;
+    }
+    let low = raw.to_ascii_lowercase();
+    // Strip polite wrappers so "Can you open music?" stays actionable.
+    let stripped = [
+        "can you ",
+        "could you ",
+        "would you ",
+        "please ",
+        "hey ",
+        "ok ",
+        "okay ",
+        "alright ",
+    ]
+    .iter()
+    .fold(low.clone(), |acc, p| {
+        acc.strip_prefix(p).unwrap_or(&acc).trim().to_string()
+    });
+    let words: Vec<&str> = stripped.split_whitespace().collect();
+    if words.is_empty() {
+        return true;
+    }
+    // Short bare targets (1–2 tokens) may be app/site launches — leave to local matcher.
+    if words.len() <= 2 {
+        return false;
+    }
+    let has_verb = words.iter().any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        ACTION_VERBS.iter().any(|v| w == *v)
+    });
+    if has_verb {
+        return false;
+    }
+    // Questions that are status / clarify stay non-executing here (no tool spam).
+    if stripped.contains('?') {
+        return true;
+    }
+    // Declarative / reminiscing fragments with no desktop verb.
+    true
+}
+
+/// True when the user asked about files/folders (allows list_files beyond strict defaults).
+pub fn goal_requests_files(goal: &str) -> bool {
+    let low = goal.to_ascii_lowercase();
+    [
+        "list file",
+        "list files",
+        "list the file",
+        "show file",
+        "show files",
+        "find file",
+        "find files",
+        "search file",
+        "search for file",
+        "search for *.log",
+        "*.log",
+        "log files",
+        "open folder",
+        "open the folder",
+        "in downloads",
+        "in documents",
+        "in desktop",
+        "on desktop",
+        "my downloads",
+        "my documents",
+        "my desktop",
+        "list downloads",
+        "what's in",
+        "whats in",
+        "files in ",
+        "folder",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
+}
+
 /// True when the transcript is too short / filler / wrong-language noise to execute
 /// while the configured speech stack is English-first (Moonshine default / non-Vietnamese Cohere).
 pub fn is_noise_utterance(text: &str) -> bool {
@@ -160,11 +255,16 @@ pub fn allow_partial_action(
 
 pub fn is_unambiguous_open_fast_path(tool: &str, args: &Value) -> bool {
     match tool {
-        "open_app" => args
-            .get("app")
-            .or_else(|| args.get("name"))
-            .and_then(|v| v.as_str())
-            .is_some_and(|a| !a.trim().is_empty()),
+        "open_app" => {
+            // Extra args (e.g. model inventing `-q` for quit) are NOT a safe open fast-path.
+            if open_app_has_extra_args(args) {
+                return false;
+            }
+            args.get("app")
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|a| !a.trim().is_empty())
+        }
         "open_url" => args
             .get("url")
             .and_then(|v| v.as_str())
@@ -179,9 +279,66 @@ pub fn is_unambiguous_open_fast_path(tool: &str, args: &Value) -> bool {
     }
 }
 
+/// Local intents that must not wait on cloud `ensure_ready` (open / quit).
+pub fn is_model_independent_fast_path(tool: &str, args: &Value) -> bool {
+    if is_unambiguous_open_fast_path(tool, args) {
+        return true;
+    }
+    tool == "quit_app"
+        && args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| !a.trim().is_empty())
+}
+
+fn open_app_has_extra_args(args: &Value) -> bool {
+    match args.get("args") {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(other) => !other.is_null(),
+        None => false,
+    }
+}
+
+/// Multi-tab / multi-document apps that need Confirm before quit_app (Calculator does not).
+pub fn quit_app_needs_confirm(app: &str) -> bool {
+    let a = app.to_ascii_lowercase();
+    [
+        "chrome",
+        "safari",
+        "firefox",
+        "edge",
+        "brave",
+        "arc",
+        "mail",
+        "outlook",
+        "slack",
+        "discord",
+        "teams",
+        "code",
+        "cursor",
+        "xcode",
+        "pages",
+        "numbers",
+        "keynote",
+        "word",
+        "excel",
+        "powerpoint",
+        "photoshop",
+        "illustrator",
+        "figma",
+        "blender",
+        "terminal",
+        "iterm",
+    ]
+    .iter()
+    .any(|p| a.contains(p))
+}
+
 /// Whether the idle event loop should start a run for this intent.
 pub fn should_start_run_for_intent(ev: &SteerEvent, realtime_mode: bool) -> bool {
-    if is_noise_utterance(&ev.text) {
+    if is_noise_utterance(&ev.text) || is_non_imperative_fragment(&ev.text) {
         return false;
     }
     if ev.is_final {
@@ -200,6 +357,7 @@ pub fn should_start_run_for_intent(ev: &SteerEvent, realtime_mode: bool) -> bool
 pub fn is_destructive_desktop_action(tool: &str, args: &Value) -> bool {
     let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
     match tool.as_str() {
+        "quit_app" => true,
         "window_control" => matches!(
             args.get("action").and_then(|v| v.as_str()),
             Some("close" | "quit" | "force_quit")
@@ -231,6 +389,14 @@ pub fn is_destructive_desktop_action(tool: &str, args: &Value) -> bool {
 /// Quitting an app or closing a whole window (vs a single tab) needs confirmation.
 pub fn requires_quit_or_window_close_confirm(tool: &str, args: &Value) -> bool {
     let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    if tool == "quit_app" {
+        let app = args
+            .get("app")
+            .or_else(|| args.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        return quit_app_needs_confirm(app);
+    }
     if tool == "window_control"
         && matches!(
             args.get("action").and_then(|v| v.as_str()),
@@ -347,6 +513,46 @@ mod tests {
         assert!(is_noise_utterance("Saying that, uh,"));
         assert!(!is_noise_utterance("Open Google Chrome"));
         assert!(!is_noise_utterance("Can you open music?"));
+    }
+
+    #[test]
+    fn non_imperative_fragments_are_noops() {
+        assert!(is_non_imperative_fragment("At least 10 years ago."));
+        assert!(is_non_imperative_fragment("That was a long time ago."));
+        assert!(is_non_imperative_fragment("I think so."));
+        assert!(!is_non_imperative_fragment("Open Calculator"));
+        assert!(!is_non_imperative_fragment("Can you open music?"));
+        assert!(!is_non_imperative_fragment("Quit Calculator"));
+        assert!(!is_non_imperative_fragment("LinkedIn."));
+        assert!(!is_non_imperative_fragment("list files in Downloads"));
+        assert!(!should_start_run_for_intent(
+            &SteerEvent::voice_final("At least 10 years ago.", 5),
+            true
+        ));
+        assert!(should_start_run_for_intent(
+            &SteerEvent::voice_final("Open Google Chrome", 3),
+            false
+        ));
+    }
+
+    #[test]
+    fn quit_confirm_only_for_protected_apps() {
+        assert!(!quit_app_needs_confirm("Calculator"));
+        assert!(!quit_app_needs_confirm("TextEdit"));
+        assert!(quit_app_needs_confirm("Google Chrome"));
+        assert!(quit_app_needs_confirm("Mail"));
+        assert!(!requires_quit_or_window_close_confirm(
+            "quit_app",
+            &json!({"app": "Calculator"})
+        ));
+        assert!(requires_quit_or_window_close_confirm(
+            "quit_app",
+            &json!({"app": "Google Chrome"})
+        ));
+        assert!(is_destructive_desktop_action(
+            "quit_app",
+            &json!({"app": "Calculator"})
+        ));
     }
 
     #[test]

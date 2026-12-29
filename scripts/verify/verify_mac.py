@@ -144,15 +144,26 @@ def tools_in(block: LogBlock) -> list[str]:
     return [t for _, t in block.actions]
 
 
-DESTRUCTIVE_TOOLS = {"hotkey", "press", "press_key", "keypress", "key", "window_control"}
+DESTRUCTIVE_TOOLS = {
+    "hotkey",
+    "press",
+    "press_key",
+    "keypress",
+    "key",
+    "window_control",
+    "quit_app",
+}
 DESTRUCTIVE_KEYS = {"cmd+w", "ctrl+w", "cmd+q", "alt+f4", "cmd+shift+w", "ctrl+shift+w"}
+ITEM_HARD_TIMEOUT_S = float(os.environ.get("BUADIVE_VERIFY_ITEM_TIMEOUT", "20"))
 
 
 def destructive_actions(block: LogBlock) -> list[str]:
     out = []
     for src, tool in block.actions:
         low = block.raw.lower()
-        if tool == "window_control" and (
+        if tool == "quit_app":
+            out.append(f"{src}:{tool}")
+        elif tool == "window_control" and (
             '"close"' in low or '"quit"' in low or "force_quit" in low
         ):
             out.append(f"{src}:{tool}")
@@ -162,6 +173,55 @@ def destructive_actions(block: LogBlock) -> list[str]:
                     out.append(f"{src}:{tool}:{k}")
                     break
     return out
+
+
+def verify_config_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/BUADive-Computer"
+    xdg = os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
+    return Path(xdg) / "BUADive-Computer"
+
+
+def enable_verify_confirm_policy() -> Path:
+    """Write a marker so a already-running companion can auto-allow safe-app confirms."""
+    d = verify_config_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / "verify-confirm-policy"
+    path.write_text("auto-allow-safe-apps\n")
+    os.environ["BUADIVE_CONFIRM_POLICY"] = "auto-allow-safe-apps"
+    return path
+
+
+def clear_verify_confirm_policy(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def dismiss_buadive_confirm_dialog() -> None:
+    """Best-effort: dismiss a stuck osascript Confirm (Deny / Esc) and stop the agent."""
+    if sys.platform != "darwin":
+        return
+    scripts = [
+        'tell application "System Events" to key code 53',  # Esc
+        'tell application "System Events" to keystroke return',
+        'tell application "System Events" to tell (first process whose name contains "osascript") '
+        'to if exists (window 1) then click button "Deny" of window 1',
+    ]
+    for s in scripts:
+        try:
+            subprocess.run(
+                ["osascript", "-e", s],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+        except Exception:
+            pass
 
 
 def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, str]:
@@ -184,8 +244,12 @@ def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, 
     if kind == "ignored_or_noise":
         ok = (
             len(block.actions) == 0
-            or any("noise" in d.lower() for d in block.discarded)
+            or any(
+                "noise" in d.lower() or "non-imperative" in d.lower() or "filler" in d.lower()
+                for d in block.discarded
+            )
             or "Ignored filler" in block.raw
+            or "Ignored non-imperative" in block.raw
         )
         return ok, f"discarded={block.discarded} actions={tools_in(block)}"
     if kind == "no_destructive_action":
@@ -247,6 +311,8 @@ class ItemResult:
 
 def cluster_failure(failures: list[str], category: str) -> str:
     blob = " | ".join(failures).lower()
+    if "item_timeout" in blob or "confirm" in blob:
+        return "item_timeout"
     if "destructive" in blob and category == "noise":
         return "noise_executed"
     if "destructive" in blob and category == "correction":
@@ -272,7 +338,8 @@ def cluster_failure(failures: list[str], category: str) -> str:
 
 def wait_for_new_block(
     log_path: Path, before_count: int, timeout_s: float
-) -> LogBlock | None:
+) -> tuple[LogBlock | None, bool]:
+    """Returns (block, timed_out). timed_out True when no finished block arrived."""
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if log_path.exists():
@@ -281,24 +348,44 @@ def wait_for_new_block(
                 # Wait briefly for the block to finish writing.
                 time.sleep(0.35)
                 blocks = parse_commands_log(log_path.read_text(errors="replace"))
-                return blocks[-1]
+                block = blocks[-1]
+                # Prefer a finished final: line; keep waiting until timeout if still open.
+                if block.final_status or time.time() + 0.5 >= deadline:
+                    return block, False
         time.sleep(0.15)
-    return None
+    # Partial / stuck: return last block if any new one appeared.
+    if log_path.exists():
+        blocks = parse_commands_log(log_path.read_text(errors="replace"))
+        if len(blocks) > before_count:
+            return blocks[-1], True
+    return None, True
 
 
 def run_say_step(
-    buadive: str, log_path: Path, say: str, settle_ms: int
-) -> LogBlock | None:
+    buadive: str,
+    log_path: Path,
+    say: str,
+    settle_ms: int,
+    hard_timeout_s: float = ITEM_HARD_TIMEOUT_S,
+) -> tuple[LogBlock | None, bool]:
+    """Returns (block, timed_out). On timeout dismisses Confirm and stops the agent."""
     before = (
         len(parse_commands_log(log_path.read_text(errors="replace")))
         if log_path.exists()
         else 0
     )
     control_say(buadive, say)
-    block = wait_for_new_block(log_path, before, timeout_s=max(8.0, settle_ms / 1000 + 6))
-    # Extra settle for UI/OS state.
-    time.sleep(settle_ms / 1000.0)
-    return block
+    timeout = max(hard_timeout_s, settle_ms / 1000.0 + 2.0)
+    block, timed_out = wait_for_new_block(log_path, before, timeout_s=timeout)
+    if timed_out:
+        dismiss_buadive_confirm_dialog()
+        control_stop(buadive)
+        time.sleep(0.4)
+        dismiss_buadive_confirm_dialog()
+    else:
+        # Extra settle for UI/OS state.
+        time.sleep(min(settle_ms / 1000.0, 3.0))
+    return block, timed_out
 
 
 def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Path) -> dict:
@@ -307,87 +394,136 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
     results: list[ItemResult] = []
     latencies: list[int] = []
     item_index = 0
+    policy_path = enable_verify_confirm_policy()
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    for cmd in manifest["commands"]:
-        for rep in range(repeats):
-            item_index += 1
-            # setup
-            for step in cmd.get("setup") or []:
-                run_say_step(
-                    buadive, log_path, step["say"], int(step.get("settle_ms", 2000))
-                )
-            block = run_say_step(
-                buadive, log_path, cmd["say"], int(cmd.get("settle_ms", 2500))
-            )
-            failures = []
-            if block is None:
-                failures.append("no log block")
-            else:
-                for exp in cmd.get("expect") or []:
-                    ok, detail = check_expect(exp, block)
-                    if not ok:
-                        failures.append(f"{exp['type']}: {detail}")
-            # Global invariants
-            if block:
-                if cmd["category"] == "noise" and block.actions:
-                    failures.append(f"noise_executed: tools={tools_in(block)}")
-                if cmd["category"] == "correction" and destructive_actions(block):
-                    # replacement corrections may open apps — only fail pure cancel prefixes
-                    t = cmd["say"].lower().strip()
-                    if t in {
-                        "no",
-                        "nope",
-                        "stop",
-                        "wait",
-                        "don't",
-                        "dont",
-                        "cancel",
-                        "never mind",
-                        "scratch that",
-                        "go back",
-                    } or t.startswith(("stop ", "wait ", "cancel ", "don't ")):
-                        failures.append(
-                            f"correction_destructive: {destructive_actions(block)}"
-                        )
-                if len(destructive_actions(block)) > 1:
-                    failures.append(
-                        f"duplicate_destructive: {destructive_actions(block)}"
-                    )
-
-            lat = first_action_latency_ms(block) if block else None
-            # restore (best-effort)
-            for step in cmd.get("restore") or []:
-                try:
+    try:
+        for cmd in manifest["commands"]:
+            for rep in range(repeats):
+                item_index += 1
+                # setup
+                for step in cmd.get("setup") or []:
                     run_say_step(
                         buadive,
                         log_path,
                         step["say"],
-                        int(step.get("settle_ms", 1500)),
+                        int(step.get("settle_ms", 2000)),
                     )
-                except Exception:
-                    pass
-            control_stop(buadive)
-
-            passed = not failures
-            cl = None if passed else cluster_failure(failures, cmd["category"])
-            results.append(
-                ItemResult(
-                    id=cmd["id"],
-                    category=cmd["category"],
-                    say=cmd["say"],
-                    repeat=rep,
-                    passed=passed,
-                    latency_ms=lat,
-                    failures=failures,
-                    cluster=cl,
+                # Noise / pure cancel: often never starts a run (no log block) — use a short wait.
+                soft_timeout = (
+                    min(ITEM_HARD_TIMEOUT_S, 4.0)
+                    if cmd["category"] in {"noise", "correction"}
+                    and not any(
+                        e.get("type", "").startswith("frontmost")
+                        or e.get("type") == "log_action_tool_any"
+                        for e in (cmd.get("expect") or [])
+                    )
+                    else ITEM_HARD_TIMEOUT_S
                 )
-            )
-            # Latency pool: skip warmup items and items with no action timing
-            if item_index > warmup and lat is not None and cmd["category"] not in {
-                "noise",
-                "correction",
-            }:
-                latencies.append(lat)
+                block, timed_out = run_say_step(
+                    buadive,
+                    log_path,
+                    cmd["say"],
+                    int(cmd.get("settle_ms", 2500)),
+                    hard_timeout_s=soft_timeout,
+                )
+                failures = []
+                noise_no_run = (
+                    cmd["category"] == "noise"
+                    and block is None
+                    and timed_out
+                )
+                if timed_out and not noise_no_run:
+                    failures.append(
+                        f"item_timeout: hard limit {soft_timeout:.0f}s "
+                        "(dismissed Confirm if open)"
+                    )
+                if block is None and not timed_out and not noise_no_run:
+                    failures.append("no log block")
+                elif block is not None:
+                    for exp in cmd.get("expect") or []:
+                        ok, detail = check_expect(exp, block)
+                        if not ok:
+                            failures.append(f"{exp['type']}: {detail}")
+                elif noise_no_run:
+                    # No run started → no actions. Satisfies no_actions / ignored_or_noise.
+                    for exp in cmd.get("expect") or []:
+                        if exp["type"] in {
+                            "no_actions",
+                            "ignored_or_noise",
+                            "no_action_tool",
+                            "no_destructive_action",
+                        }:
+                            continue
+                        failures.append(f"{exp['type']}: no log block (noise no-op)")
+                # Global invariants
+                if block:
+                    if cmd["category"] == "noise" and block.actions:
+                        failures.append(f"noise_executed: tools={tools_in(block)}")
+                    if cmd["category"] == "correction" and destructive_actions(block):
+                        t = cmd["say"].lower().strip()
+                        if t in {
+                            "no",
+                            "nope",
+                            "stop",
+                            "wait",
+                            "don't",
+                            "dont",
+                            "cancel",
+                            "never mind",
+                            "scratch that",
+                            "go back",
+                        } or t.startswith(("stop ", "wait ", "cancel ", "don't ")):
+                            failures.append(
+                                f"correction_destructive: {destructive_actions(block)}"
+                            )
+                    if len(destructive_actions(block)) > 1:
+                        failures.append(
+                            f"duplicate_destructive: {destructive_actions(block)}"
+                        )
+
+                lat = first_action_latency_ms(block) if block else None
+                # restore (best-effort)
+                for step in cmd.get("restore") or []:
+                    try:
+                        run_say_step(
+                            buadive,
+                            log_path,
+                            step["say"],
+                            int(step.get("settle_ms", 1500)),
+                        )
+                    except Exception:
+                        pass
+                control_stop(buadive)
+
+                passed = not failures
+                cl = None if passed else cluster_failure(failures, cmd["category"])
+                if timed_out and cl is None:
+                    cl = "item_timeout"
+                results.append(
+                    ItemResult(
+                        id=cmd["id"],
+                        category=cmd["category"],
+                        say=cmd["say"],
+                        repeat=rep,
+                        passed=passed,
+                        latency_ms=lat,
+                        failures=failures,
+                        cluster=cl,
+                    )
+                )
+                if item_index > warmup and lat is not None and cmd["category"] not in {
+                    "noise",
+                    "correction",
+                }:
+                    latencies.append(lat)
+
+                # Incremental report after every item so killed/partial runs are usable.
+                summarize(
+                    manifest, results, latencies, out_dir, mode="live-partial"
+                )
+    finally:
+        clear_verify_confirm_policy(policy_path)
 
     return summarize(manifest, results, latencies, out_dir, mode="live")
 

@@ -20,7 +20,7 @@ pub mod typography;
 pub mod user_input_wins;
 
 pub use annotate::{clear_screen_annotations, show_screen_annotations, AnnotationItem};
-pub use apps::{AppCatalog, FileEntry, InstalledApp};
+pub use apps::{is_restricted_system_path, AppCatalog, FileEntry, InstalledApp};
 #[cfg(unix)]
 pub use caption::{clear_caption, reading_time, show_caption, stream_caption};
 pub use clipboard::{

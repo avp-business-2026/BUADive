@@ -329,6 +329,10 @@ pub fn launch_with_catalog_state(
     if let Some(args) = desktop_command(&cmd) {
         return is_final.then_some(("window_control", args));
     }
+    // "Quit Calculator" — local quit_app, never model open_app -q / window_control close.
+    if let Some(action) = instant_quit_app(&cmd, is_final, apps) {
+        return Some(action);
+    }
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);
     }
@@ -570,6 +574,84 @@ fn key(letter: &str) -> String {
 /// Single active-tab close — always cmd/ctrl+w, never shift+w / quit.
 fn close_one_tab_action() -> (&'static str, Value) {
     ("hotkey", json!({"keys": crate::gate::single_tab_close_hotkey()}))
+}
+
+/// Final-only local fast-path: "Quit Calculator" → `quit_app` (graceful terminate, no model).
+fn instant_quit_app(
+    cmd: &str,
+    is_final: bool,
+    apps: Option<&AppCatalog>,
+) -> Option<(&'static str, Value)> {
+    if !is_final {
+        return None;
+    }
+    let name = cmd
+        .strip_prefix("quit ")
+        .or_else(|| cmd.strip_prefix("quit the "))
+        .or_else(|| cmd.strip_prefix("force quit "))
+        .or_else(|| cmd.strip_prefix("force-quit "))
+        .or_else(|| cmd.strip_prefix("forcequit "))
+        .or_else(|| cmd.strip_prefix("exit "))
+        .or_else(|| cmd.strip_prefix("exit the "))?;
+    let name = name
+        .strip_prefix("a ")
+        .or_else(|| name.strip_prefix("an "))
+        .or_else(|| name.strip_prefix("the "))
+        .unwrap_or(name)
+        .trim()
+        .trim_end_matches(['.', '!', '?']);
+    if name.is_empty() || name.contains(" tab") || name == "tab" {
+        return None;
+    }
+    // Map known aliases the same way open does.
+    if let Some(app) = known_desktop_app(name) {
+        let app_key = match app {
+            "calc" | "calculator" => "Calculator",
+            "notepad" => {
+                if cfg!(target_os = "macos") {
+                    "TextEdit"
+                } else {
+                    "Notepad"
+                }
+            }
+            "chrome" | "google chrome" | "googlechrome" => "Google Chrome",
+            "safari" => "Safari",
+            "firefox" | "mozilla firefox" => "Firefox",
+            other => other,
+        };
+        return Some(("quit_app", json!({"app": app_key})));
+    }
+    match name {
+        "calculator" | "calc" => Some(("quit_app", json!({"app": "Calculator"}))),
+        "textedit" | "text edit" => Some(("quit_app", json!({"app": "TextEdit"}))),
+        "notepad" => Some((
+            "quit_app",
+            json!({"app": if cfg!(target_os = "macos") { "TextEdit" } else { "Notepad" }}),
+        )),
+        "chrome" | "google chrome" => Some(("quit_app", json!({"app": "Google Chrome"}))),
+        "safari" => Some(("quit_app", json!({"app": "Safari"}))),
+        "firefox" => Some(("quit_app", json!({"app": "Firefox"}))),
+        "music" | "apple music" => Some(("quit_app", json!({"app": "Music"}))),
+        _ => {
+            if name.len() >= 3
+                && !name.contains('.')
+                && !is_self_app_alias(name)
+                && let Some(catalog) = apps
+            {
+                if let Some(best) = catalog.search(Some(name), 1).into_iter().next() {
+                    let best_low = best.name.to_ascii_lowercase();
+                    let clean = best_low == name
+                        || best_low
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'));
+                    if clean {
+                        return Some(("quit_app", json!({"app": best.name})));
+                    }
+                }
+            }
+            None
+        }
+    }
 }
 
 /// Exact phrases safe to run on a streaming partial (cannot be a prefix of a longer nav).
@@ -1428,6 +1510,24 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_calculator_is_local_quit_app_not_open_or_window_close() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Quit Calculator", 2),
+            None,
+        )
+        .expect("Quit Calculator must be a local fast-path");
+        assert_eq!(launch.tool, "quit_app");
+        assert_eq!(launch.args["app"], "Calculator");
+        assert!(!launch.has_trailing_clause);
+        // Partials must not quit.
+        assert!(early_launch(
+            &buadive_core::SteerEvent::voice_partial("Quit Calculator", "Quit Calculator", 2),
+            None
+        )
+        .is_none());
+    }
 
     #[test]
     fn close_tab_maps_to_single_tab_hotkey_never_close_all() {

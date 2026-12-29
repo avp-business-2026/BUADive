@@ -57,6 +57,18 @@ pub(crate) fn approval_label(
                 _ => None,
             }
         }
+        "quit_app" => {
+            let app = args
+                .get("app")
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("app");
+            if crate::utterance_gate::quit_app_needs_confirm(app) {
+                Some(format!("quit {app}"))
+            } else {
+                None
+            }
+        }
         "window_control" => matches!(
             args.get("action").and_then(|v| v.as_str()),
             Some("close" | "quit" | "force_quit")

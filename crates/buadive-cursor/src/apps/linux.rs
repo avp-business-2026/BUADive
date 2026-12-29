@@ -92,6 +92,21 @@ pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
         .with_context(|| format!("Cannot launch {target}"))?;
     Ok(())
 }
+
+/// Best-effort graceful terminate (SIGTERM via pkill -x / -f).
+pub(super) fn quit_running_app(app_name: &str) -> Result<()> {
+    let name = app_name.trim();
+    anyhow::ensure!(!name.is_empty(), "app name is empty");
+    // Prefer exact process name; fall back to a bounded -f match.
+    let status = Command::new("pkill")
+        .args(["-TERM", "-x", name])
+        .status()
+        .or_else(|_| Command::new("pkill").args(["-TERM", "-f", name]).status())
+        .with_context(|| format!("Cannot quit {name}"))?;
+    anyhow::ensure!(status.success() || status.code() == Some(1), "pkill failed for {name}");
+    Ok(())
+}
+
 fn alias_targets() -> Vec<&'static str> {
     [
         "calculator",

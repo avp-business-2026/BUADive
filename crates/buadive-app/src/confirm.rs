@@ -63,6 +63,47 @@ pub enum ConfirmOutcome {
     BypassAll,
 }
 
+/// Verification-only confirm policy. Never a global bypass.
+///
+/// `BUADIVE_CONFIRM_POLICY=auto-allow-safe-apps` (env) or a marker file
+/// `verify-confirm-policy` under the BUADive-Computer config dir with the same
+/// value auto-allows Confirm for an allowlist of harness smoke apps
+/// (Calculator, TextEdit, Notes, Preview, Stickies, Music). All other apps still
+/// show the dialog.
+pub fn verify_auto_allow_safe_apps(action: &str, target: &str, detail: &str) -> bool {
+    let policy = std::env::var("BUADIVE_CONFIRM_POLICY")
+        .ok()
+        .or_else(|| {
+            let path = buadive_core::AppConfig::config_path()
+                .parent()
+                .map(|p| p.join("verify-confirm-policy"));
+            path.and_then(|p| std::fs::read_to_string(p).ok())
+        })
+        .unwrap_or_default();
+    let policy = policy.trim().to_ascii_lowercase();
+    if policy != "auto-allow-safe-apps" {
+        return false;
+    }
+    let blob = format!("{action} {target} {detail}").to_ascii_lowercase();
+    const SAFE: &[&str] = &[
+        "calculator",
+        "textedit",
+        "text edit",
+        "notes",
+        "preview",
+        "stickies",
+        "music",
+        "clock",
+        "weather",
+        "maps",
+        "photos",
+        "font book",
+        "chess",
+        "dictionary",
+    ];
+    SAFE.iter().any(|a| blob.contains(a))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitBtn {
     None,

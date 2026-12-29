@@ -90,6 +90,45 @@ pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
     run(&mut open)
 }
 
+/// Graceful quit via AppleScript `quit` (same semantics as `NSRunningApplication::terminate`).
+/// Does not force-quit; the app may still show its own unsaved-document sheet.
+pub(super) fn quit_running_app(app_name: &str) -> Result<()> {
+    let name = app_name.trim();
+    if name.is_empty() {
+        bail!("app name is empty");
+    }
+    let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!("tell application \"{escaped}\" to quit");
+    let out = Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .output()
+        .context("failed to run AppleScript quit")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // Fallback: quit by process name through System Events (covers some bundle mismatches).
+        let fallback = format!(
+            "tell application \"System Events\" to set procs to (every process whose name is \"{escaped}\" or name contains \"{escaped}\")\n\
+             if (count of procs) > 0 then repeat with p in procs\ntry\nquit p\nend try\nend repeat\n\
+             else error \"No running process named {escaped}\"\nend if"
+        );
+        let out2 = Command::new("/usr/bin/osascript")
+            .args(["-e", &fallback])
+            .output()
+            .context("failed to run System Events quit")?;
+        if !out2.status.success() {
+            bail!(
+                "{}",
+                if err.is_empty() {
+                    String::from_utf8_lossy(&out2.stderr).trim().to_string()
+                } else {
+                    err
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run(command: &mut Command) -> Result<()> {
     let out = command.output().context("failed to run the macOS open command")?;
     if !out.status.success() {

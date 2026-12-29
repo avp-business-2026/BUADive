@@ -544,6 +544,7 @@ pub fn is_allowed_tool(tool: &str) -> bool {
         "open_url"
             | "switch_tab"
             | "open_app"
+            | "quit_app"
             | "launch"
             | "list_apps"
             | "open_path"
@@ -602,7 +603,7 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
                 return Err("open_url requires non-empty 'url'".into());
             }
         }
-        "open_app" | "launch" => {
+        "open_app" | "launch" | "quit_app" => {
             let app = args
                 .get("app")
                 .or_else(|| args.get("bundle_id"))
@@ -612,6 +613,28 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
                 .trim();
             if app.is_empty() {
                 return Err(format!("{tool} requires non-empty 'app' (or bundle_id/name)"));
+            }
+            if tool == "open_app" || tool == "launch" {
+                if let Some(extra) = args.get("args") {
+                    let quit_like = match extra {
+                        Value::String(s) => {
+                            let t = s.trim().to_ascii_lowercase();
+                            t == "-q" || t.contains("--quit") || t.split_whitespace().any(|p| p == "-q")
+                        }
+                        Value::Array(items) => items.iter().any(|v| {
+                            v.as_str().is_some_and(|s| {
+                                let t = s.trim().to_ascii_lowercase();
+                                t == "-q" || t == "--quit" || t == "quit"
+                            })
+                        }),
+                        _ => false,
+                    };
+                    if quit_like {
+                        return Err(
+                            "open_app must not encode quit via args; use quit_app".into(),
+                        );
+                    }
+                }
             }
         }
         "spotlight" => {
@@ -688,7 +711,24 @@ pub fn is_reversible_early_stream_tool(tool: &str, args: &Value) -> bool {
     match tool {
         "list_apps" | "list_files" | "read_file" | "list_windows" | "memory_search"
         | "memory_read" => true,
-        "open_url" | "open_app" | "switch_tab" | "open_path" | "focus_window" => true,
+        "quit_app" => false,
+        "open_url" | "open_app" | "switch_tab" | "open_path" | "focus_window" => {
+            // open_app with extra args is not a reversible early stream (blocks -q quit hack).
+            if tool == "open_app" {
+                if let Some(extra) = args.get("args") {
+                    let has_extra = match extra {
+                        Value::String(s) => !s.trim().is_empty(),
+                        Value::Array(a) => !a.is_empty(),
+                        Value::Null => false,
+                        _ => true,
+                    };
+                    if has_extra {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
         "window_control" => {
             let act = args
                 .get("action")

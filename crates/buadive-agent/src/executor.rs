@@ -629,8 +629,35 @@ impl ToolExecutor {
                 }
             }
 
+            "quit_app" => {
+                let app = args
+                    .get("app")
+                    .or_else(|| args.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if app.is_empty() {
+                    return Err(anyhow!("quit_app requires 'app'"));
+                }
+                if is_self_target_query(&app.to_ascii_lowercase()) {
+                    return Err(anyhow!(
+                        "Refusing to quit BUA Dive itself — use Stop / Esc twice"
+                    ));
+                }
+                summary = format!("Quitting {}", short_label(app, 22));
+                output = self.apps.quit_app(app)?;
+                need_dom_refresh = true;
+                settle_ms = 80;
+            }
+
             "open_app" => {
                 let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+                // Model sometimes invents quit as open_app args=["-q"] — never treat that as launch.
+                if open_app_args_look_like_quit(args) {
+                    return Err(anyhow!(
+                        "open_app refuses quit-like args; use quit_app for Quit/Exit requests"
+                    ));
+                }
                 let extra_args = args.get("args").and_then(|v| v.as_str());
                 if app.is_empty() {
                     return Err(anyhow!("open_app requires 'app'"));
@@ -2850,6 +2877,26 @@ fn is_slow_launch_app(app_low: &str) -> bool {
     ["blender", "capcut", "gimp", "krita", "photoshop", "obs", "unity", "unreal"]
         .iter()
         .any(|k| app_low.contains(k))
+}
+
+fn open_app_args_look_like_quit(args: &Value) -> bool {
+    let looks_quit = |s: &str| {
+        let t = s.trim().to_ascii_lowercase();
+        matches!(
+            t.as_str(),
+            "-q" | "--quit" | "/quit" | "-quit" | "quit" | "--exit" | "-exit"
+        ) || t.split_whitespace().any(|p| {
+            matches!(
+                p,
+                "-q" | "--quit" | "/quit" | "-quit" | "--exit" | "-exit"
+            )
+        })
+    };
+    match args.get("args") {
+        Some(Value::String(s)) => looks_quit(s),
+        Some(Value::Array(items)) => items.iter().any(|v| v.as_str().is_some_and(looks_quit)),
+        _ => false,
+    }
 }
 
 fn is_self_target_query(q: &str) -> bool {

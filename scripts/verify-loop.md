@@ -19,7 +19,10 @@ drive macOS Accessibility / GUI.
 
 ## One-liner (copy/paste)
 
-From the repo root on the Mac:
+From the repo root on the Mac (companion already running; rebuild/restart after
+agent pushes). The harness writes `verify-confirm-policy` so Confirm auto-allows
+only Calculator/TextEdit/Notes/… — never a global Bypass. Per-item hard timeout
+defaults to 20s and still emits an incremental `verify-report.json`.
 
 ```bash
 ./scripts/verify-mac.sh --out ~/Desktop/buadive-verify-$(date +%Y%m%d-%H%M%S)

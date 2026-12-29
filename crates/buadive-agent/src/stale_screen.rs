@@ -91,6 +91,7 @@ pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
     match tool.as_str() {
         "click" | "drag" | "drag_drop" | "scroll" | "relative_move" | "draw_strokes"
         | "annotate_screen" | "highlight" | "toggle" | "select" | "expand" | "type_text" => true,
+        "quit_app" => true,
         "window_control" => matches!(
             args.get("action").and_then(|v| v.as_str()),
             Some("close" | "quit" | "force_quit")

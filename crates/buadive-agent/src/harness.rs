@@ -1308,6 +1308,14 @@ impl AgentHarness {
                 }
                 break 'planning;
             }
+            if crate::utterance_gate::is_non_imperative_fragment(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "Ignored non-imperative fragment.".into();
+                if let Some(log) = cmd_log.as_mut() {
+                    log.discarded("non-imperative fragment — no actions");
+                }
+                break 'planning;
+            }
             if accessibility_blocked {
                 final_success = false;
                 final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
@@ -1613,7 +1621,36 @@ impl AgentHarness {
                 } else { (direct, false) };
                 #[cfg(not(target_os = "linux"))]
                 let jev_route = false;
+                // Unambiguous local open/quit must not wait on cloud ensure_ready (~600ms).
+                let model_independent_local = direct.as_ref().is_some_and(|a| {
+                    crate::utterance_gate::is_model_independent_fast_path(a.tool, &a.args)
+                        && !a.has_trailing_clause
+                });
+                if model_independent_local && !model_ready {
+                    // Warm in the background; do not block first-action.
+                    let warm_p = providers.clone();
+                    let warm_kind = cfg.provider.clone();
+                    let warm_model = cfg.model.clone();
+                    let warm_effort = cfg.reasoning_effort;
+                    let warm_ttl = readiness_ttl;
+                    let warm_fast = cfg.codex_fast_enabled();
+                    let warm_api = cfg.api().clone();
+                    tokio::spawn(async move {
+                        let _ = warm_p
+                            .ensure_ready(
+                                &warm_kind,
+                                &warm_api,
+                                &warm_model,
+                                warm_effort,
+                                warm_fast,
+                                warm_ttl,
+                                ready_reply,
+                            )
+                            .await;
+                    });
+                }
                 if !model_ready
+                    && !model_independent_local
                     && (direct.is_some() || live_board
                         || crate::bot::requested(&input.text)
                         || crate::tictactoe::requested(&input.text))
@@ -1890,12 +1927,45 @@ impl AgentHarness {
                         final_summary = "Stopped (Esc twice).".into();
                         break 'planning;
                     }
+                    // Protected-app quit still uses Confirm on the local fast-path.
+                    if crate::utterance_gate::requires_quit_or_window_close_confirm(tool, &args)
+                        && cfg.confirm_dialog_enabled
+                        && crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                    {
+                        if let Some(label) =
+                            self.executor.approval_label(tool, &args, last_snap.as_ref())
+                        {
+                            if let Some(ref handler) = self.confirm_handler {
+                                let h = Arc::clone(handler);
+                                let action_lbl = crate::executor::action_caption(tool, &args);
+                                let win_title = last_snap
+                                    .as_ref()
+                                    .map(|s| s.window.title.clone())
+                                    .unwrap_or_else(|| label.clone());
+                                let detail = args.to_string();
+                                let approved = tokio::task::spawn_blocking(move || {
+                                    h(&action_lbl, &win_title, &detail)
+                                })
+                                .await
+                                .unwrap_or(false);
+                                if !approved {
+                                    final_success = false;
+                                    final_summary = format!(
+                                        "Blocked consequential action '{tool}' — denied in Confirm dialog."
+                                    );
+                                    break 'planning;
+                                }
+                            }
+                        }
+                    }
+                    let local_ready = model_ready
+                        || crate::utterance_gate::is_model_independent_fast_path(tool, &args);
                     let verdict = exec_gate.check_and_commit(&DispatchCheck {
                         key: local_key,
                         action_cancel_generation: cancel_epoch,
                         current_cancel_generation: self.hub.cancel_epoch(),
                         action_dom_generation: exec_gate.dom_generation(),
-                        provider_ready: model_ready,
+                        provider_ready: local_ready,
                         tool,
                         args: &args,
                         bound_window: bound.as_ref(),
@@ -3624,6 +3694,26 @@ impl AgentHarness {
                             }
                             continue;
                         }
+                        if s_act.step.tool == "list_files"
+                            && !crate::utterance_gate::goal_requests_files(&input.text)
+                        {
+                            let path = stream_args
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if path.is_empty()
+                                || path == "~"
+                                || path == "/"
+                                || buadive_cursor::is_restricted_system_path(path)
+                            {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(
+                                        "blocked exploratory list_files — goal is not about files",
+                                    );
+                                }
+                                continue;
+                            }
+                        }
                         // Skip semantic duplicates of a local fast-path / earlier stream (e.g. open_app).
                         if exec_gate.already_semantic(&s_act.step.tool, &stream_args) {
                             continue;
@@ -4716,6 +4806,27 @@ impl AgentHarness {
                                 log.discarded("discarded planned quit/close-window");
                             }
                             continue;
+                        }
+                        if planned.tool == "list_files"
+                            && !crate::utterance_gate::goal_requests_files(&input.text)
+                        {
+                            let path = planned
+                                .args
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if path.is_empty()
+                                || path == "~"
+                                || path == "/"
+                                || buadive_cursor::is_restricted_system_path(path)
+                            {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(
+                                        "blocked exploratory list_files — goal is not about files",
+                                    );
+                                }
+                                continue;
+                            }
                         }
                         if crate::utterance_gate::is_destructive_desktop_action(
                             &planned.tool,
