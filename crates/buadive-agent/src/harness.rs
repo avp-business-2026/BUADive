@@ -2516,10 +2516,11 @@ impl AgentHarness {
                 // skip attaching a screenshot (saves encode + upload on the critical path).
                 let ax_skip_image = last_snap.as_ref().is_some_and(|snap| {
                     !needs_canvas_vision(snap, &input.text, round)
-                        && crate::local::early_launch(&input, Some(&self.executor.apps))
-                            .is_some_and(|a| {
-                                crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args)
-                            })
+                        && crate::local::should_skip_screenshot_for_ax(
+                            &input,
+                            snap,
+                            Some(&self.executor.apps),
+                        )
                 });
                 if ax_skip_image {
                     if let Some(log) = cmd_log.as_mut() {

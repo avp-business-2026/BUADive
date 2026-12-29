@@ -1079,4 +1079,29 @@ mod tests {
         // Already-validated seq 1 is still accounted for via last_seq() so caller discards ONLY unexecuted steps!
         assert_eq!(p.last_seq(), 1);
     }
+
+    #[test]
+    fn open_app_bundle_id_and_skydive_verb_schema() {
+        assert!(validate_tool_schema(
+            "open_app",
+            &serde_json::json!({"bundle_id": "com.apple.Music"})
+        )
+        .is_ok());
+        assert!(validate_tool_schema(
+            "launch",
+            &serde_json::json!({"target": "Music"})
+        )
+        .is_err());
+        assert!(!is_reversible_early_stream_tool(
+            "launch",
+            &serde_json::json!({"app": "Music"})
+        ));
+        assert!(is_reversible_early_stream_tool(
+            "open_app",
+            &serde_json::json!({"app": "Music"})
+        ));
+        assert!(!is_navigation_tool("space_left"));
+        assert!(is_navigation_tool("launch"));
+        assert!(is_navigation_tool("spotlight"));
+    }
 }

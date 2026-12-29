@@ -49,7 +49,7 @@ Offline (Linux CI / fixture):
 
 ```bash
 ./scripts/verify-mac.sh --parse-only \
-  --log scripts/verify/fixtures/sample-commands.log \
+  --log scripts/verify/fixtures/sample-commands.txt \
   --manifest scripts/verify/tier1-manifest.json \
   --out /tmp/buadive-parse
 ```

@@ -1245,6 +1245,27 @@ pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<Lo
 
 /// Zero-LLM local click when a finalized spoken/typed command directly names a unique
 /// visible enabled UIA button (e.g. `"show full message"`, `"click show full message"`).
+/// Whether the harness can skip attaching a screenshot because the next action is
+/// fully grounded by AX (open/hotkey with no trailing clause, or a unique named click).
+pub fn should_skip_screenshot_for_ax(
+    input: &buadive_core::SteerEvent,
+    snap: &UiSnapshot,
+    apps: Option<&AppCatalog>,
+) -> bool {
+    if let Some(a) = early_launch(input, apps) {
+        if a.has_trailing_clause {
+            return false;
+        }
+        return crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args);
+    }
+    if input.is_final {
+        if let Some(a) = click_visible_button(&input.text, snap) {
+            return crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args);
+        }
+    }
+    false
+}
+
 pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let cmd = command(goal);
     let raw = cmd
@@ -1948,4 +1969,41 @@ fn desktop_commands_wait_for_complete_speech() {
         assert!(launch_with_catalog_state(phrase, false, None).is_none());
     }
     assert!(desktop_command("do not go to workspace two").is_none());
+}
+
+#[test]
+fn ax_skip_covers_named_click_and_rejects_trailing_launch() {
+    use buadive_core::SteerEvent;
+    use buadive_uia::{Rect, UiNode, UiSnapshot};
+    let mut snap = UiSnapshot::default();
+    snap.nodes.push(UiNode {
+        id: "e56".into(),
+        role: "btn".into(),
+        name: "Show details".into(),
+        rect: Rect {
+            left: 100,
+            top: 200,
+            right: 220,
+            bottom: 230,
+        },
+        is_enabled: true,
+        ..Default::default()
+    });
+    let click = SteerEvent::voice_final("click Show details", 3);
+    assert!(early_launch(&click, None).is_none());
+    assert!(
+        should_skip_screenshot_for_ax(&click, &snap, None),
+        "unique named click should skip screenshot"
+    );
+
+    let open_and_click = SteerEvent::voice_final("Open Google Chrome and click Send", 6);
+    let launch = early_launch(&open_and_click, None).expect("open chrome");
+    assert!(launch.has_trailing_clause);
+    assert!(
+        !should_skip_screenshot_for_ax(&open_and_click, &snap, None),
+        "trailing click clause must keep the screenshot"
+    );
+
+    let just_open = SteerEvent::voice_final("Open Calculator", 2);
+    assert!(should_skip_screenshot_for_ax(&just_open, &snap, None));
 }
