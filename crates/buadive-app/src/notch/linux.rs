@@ -3,7 +3,7 @@ mod control;
 use super::*;
 use crate::companion::CompanionState;
 use buadive_cursor::panel::Panel;
-pub use control::control;
+pub use control::{control, control_say};
 use parking_lot::Mutex;
 use rune::{AppHandle, Shortcut, ShortcutId, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -26,6 +26,8 @@ enum Input {
     Lens,
     ToggleMode,
     Stop,
+    /// Deterministic voice-final injection (`buadive control say "…"`).
+    Say(String),
     Hover(f64, f64),
     Leave,
     Click(f64, f64),
@@ -135,6 +137,7 @@ fn handle(input: Input) {
         Input::Listen => start_listening_mic(Window),
         Input::Lens => trigger_dive_lens_point(Window),
         Input::ToggleMode => toggle_notch_mode(Window),
+        Input::Say(text) => super::inject_voice_final(&text),
         Input::Wake => {
             if let Some(st) = state_slot().lock().as_mut() {
                 st.last_tick = Instant::now();

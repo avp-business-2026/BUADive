@@ -13,7 +13,7 @@ use rune::{AppHandle, Shortcut, ShortcutId, Tray, TrayEvent, TrayIcon, TrayItem,
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-pub use control::control;
+pub use control::{control, control_say};
 
 pub(super) use buadive_cursor::panel::escape_down;
 
@@ -36,6 +36,8 @@ enum Input {
     Lens,
     ToggleMode,
     Stop,
+    /// Deterministic voice-final injection (`buadive control say "…"`).
+    Say(String),
     Hover(f64, f64),
     Leave,
     Click(f64, f64),
@@ -246,6 +248,7 @@ fn handle(input: Input) {
         Input::Listen => start_listening_mic(Window),
         Input::Lens => trigger_dive_lens_point(Window),
         Input::ToggleMode => toggle_notch_mode(Window),
+        Input::Say(text) => super::inject_voice_final(&text),
         Input::Wake => {
             if let Some(st) = state_slot().lock().as_mut() {
                 st.last_tick = Instant::now();

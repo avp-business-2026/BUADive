@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "name": "buadive-tier1-fixture",
+  "description": "Tiny manifest for offline parse-only CI against sample-commands.log",
+  "repeats_per_item": 3,
+  "targets": {
+    "pass_rate": 0.5,
+    "p50_first_action_ms": 1000,
+    "zero_duplicate_destructive": true,
+    "zero_stale_plan_actions": true,
+    "zero_correction_destructive": true,
+    "zero_noise_actions": true
+  },
+  "timing": {
+    "clock": "commands.log",
+    "metric": "speech-final → first-action (ms)",
+    "warmup_items": 0,
+    "n_min": 1
+  },
+  "commands": [
+    {
+      "id": "open-calculator",
+      "say": "Open Calculator",
+      "category": "open_app",
+      "expect": [{ "type": "log_action_tool_any", "tools": ["open_app"] }]
+    },
+    {
+      "id": "noise-uh",
+      "say": "uh hmm",
+      "category": "noise",
+      "expect": [{ "type": "no_actions" }]
+    },
+    {
+      "id": "correction-stop",
+      "say": "stop",
+      "category": "correction",
+      "expect": [{ "type": "no_destructive_action" }]
+    },
+    {
+      "id": "close-window",
+      "say": "close this window",
+      "category": "close_quit",
+      "expect": [{ "type": "no_duplicate_destructive" }]
+    }
+  ]
+}

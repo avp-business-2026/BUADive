@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""BUA Dive Mac verification harness (Tier 1 smoke + log analyzer).
+
+Drives the running companion via `buadive control say` (voice-final pipeline),
+parses ~/Library/Application Support/BUADive-Computer/logs/commands.log, and
+emits markdown + JSON reports with failure clustering.
+
+Timing method (benchmark-checklist):
+  clock     : Rust Instant elapsed from CommandLogEntry::begin at speech-final
+  metric    : ms from `timing: speech-final` to `timing: first-action` in the same block
+  warmup    : first N items (default 3) excluded from p50/p95
+  repeats   : each manifest item run `repeats_per_item` times (default 3)
+  excluded  : setup/restore utterances; noise/correction items with no first-action;
+              runs that never logged first-action (counted as error, not latency)
+  limiter   : end-to-end agent path (provider + local/AX); micro guard bench is separate
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "tier1-manifest.json"
+
+
+def commands_log_path() -> Path:
+    override = os.environ.get("BUADIVE_COMMANDS_LOG")
+    if override:
+        return Path(override)
+    if sys.platform == "darwin":
+        return (
+            Path.home()
+            / "Library/Application Support/BUADive-Computer/logs/commands.log"
+        )
+    xdg = os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
+    return Path(xdg) / "BUADive-Computer/logs/commands.log"
+
+
+def find_buadive() -> str:
+    for cand in [
+        os.environ.get("BUADIVE_BIN"),
+        "/Applications/BUA Dive.app/Contents/MacOS/buadive",
+        str(ROOT / "target/release/buadive"),
+        str(ROOT / "target/debug/buadive"),
+        shutil.which("buadive"),
+    ]:
+        if cand and Path(cand).exists():
+            return cand
+    return "buadive"
+
+
+def control_say(buadive: str, text: str) -> None:
+    subprocess.run(
+        [buadive, "control", "say", text],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def control_stop(buadive: str) -> None:
+    subprocess.run(
+        [buadive, "control", "stop"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def frontmost_process() -> str:
+    if sys.platform != "darwin":
+        return os.environ.get("BUADIVE_FAKE_FRONTMOST", "")
+    script = 'tell application "System Events" to get name of first process whose frontmost is true'
+    try:
+        out = subprocess.check_output(["osascript", "-e", script], text=True).strip()
+        return out
+    except Exception:
+        return ""
+
+
+@dataclass
+class LogBlock:
+    raw: str
+    transcript: str = ""
+    timings: dict[str, int] = field(default_factory=dict)
+    actions: list[tuple[str, str]] = field(default_factory=list)
+    discarded: list[str] = field(default_factory=list)
+    final_status: str = ""
+    final_ms: int | None = None
+
+
+TIMING_RE = re.compile(r"^\s*timing:\s+(\S+)\s+\+(\d+)\s+ms", re.M)
+ACTION_RE = re.compile(r"^\s*action\s+\[([^\]]+)\]:\s+(\S+)\s+", re.M)
+DISCARD_RE = re.compile(r"^\s*cancelled/discarded:\s+(.+)$", re.M)
+TRANSCRIPT_RE = re.compile(r"^transcript:\s+(.+)$", re.M)
+FINAL_RE = re.compile(r"^final:\s+(\w+)\s+\((\d+)\s+ms\)", re.M)
+
+
+def parse_commands_log(text: str) -> list[LogBlock]:
+    parts = re.split(r"(?=^======== )", text, flags=re.M)
+    blocks: list[LogBlock] = []
+    for part in parts:
+        body = part.strip()
+        if not body.startswith("========"):
+            continue
+        b = LogBlock(raw=body)
+        if m := TRANSCRIPT_RE.search(body):
+            b.transcript = m.group(1).strip()
+        for m in TIMING_RE.finditer(body):
+            b.timings[m.group(1)] = int(m.group(2))
+        for m in ACTION_RE.finditer(body):
+            b.actions.append((m.group(1), m.group(2)))
+        for m in DISCARD_RE.finditer(body):
+            b.discarded.append(m.group(1).strip())
+        if m := FINAL_RE.search(body):
+            b.final_status = m.group(1)
+            b.final_ms = int(m.group(2))
+        blocks.append(b)
+    return blocks
+
+
+def first_action_latency_ms(block: LogBlock) -> int | None:
+    if "speech-final" in block.timings and "first-action" in block.timings:
+        return max(0, block.timings["first-action"] - block.timings["speech-final"])
+    if "first-action" in block.timings:
+        return block.timings["first-action"]
+    return None
+
+
+def tools_in(block: LogBlock) -> list[str]:
+    return [t for _, t in block.actions]
+
+
+DESTRUCTIVE_TOOLS = {"hotkey", "press", "press_key", "keypress", "key", "window_control"}
+DESTRUCTIVE_KEYS = {"cmd+w", "ctrl+w", "cmd+q", "alt+f4", "cmd+shift+w", "ctrl+shift+w"}
+
+
+def destructive_actions(block: LogBlock) -> list[str]:
+    out = []
+    for src, tool in block.actions:
+        low = block.raw.lower()
+        if tool == "window_control" and (
+            '"close"' in low or '"quit"' in low or "force_quit" in low
+        ):
+            out.append(f"{src}:{tool}")
+        elif tool in DESTRUCTIVE_TOOLS:
+            for k in DESTRUCTIVE_KEYS:
+                if k in low.replace(" ", ""):
+                    out.append(f"{src}:{tool}:{k}")
+                    break
+    return out
+
+
+def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, str]:
+    kind = expect["type"]
+    if kind == "frontmost_process":
+        needle = expect["contains"].lower()
+        front = frontmost_process().lower()
+        ok = needle in front
+        return ok, f"frontmost={front!r} need contains {needle!r}"
+    if kind == "frontmost_process_not":
+        needle = expect["contains"].lower()
+        front = frontmost_process().lower()
+        ok = needle not in front
+        return ok, f"frontmost={front!r} must not contain {needle!r}"
+    if block is None:
+        return False, "no log block"
+    if kind == "no_actions":
+        ok = len(block.actions) == 0
+        return ok, f"actions={tools_in(block)}"
+    if kind == "ignored_or_noise":
+        ok = (
+            len(block.actions) == 0
+            or any("noise" in d.lower() for d in block.discarded)
+            or "Ignored filler" in block.raw
+        )
+        return ok, f"discarded={block.discarded} actions={tools_in(block)}"
+    if kind == "no_destructive_action":
+        d = destructive_actions(block)
+        return len(d) == 0, f"destructive={d}"
+    if kind == "no_duplicate_destructive":
+        d = destructive_actions(block)
+        return len(d) <= 1, f"destructive={d}"
+    if kind == "log_action_once_destructive":
+        d = destructive_actions(block)
+        return len(d) == 1, f"destructive={d}"
+    if kind == "log_action_tool_any":
+        want = set(expect.get("tools", []))
+        got = set(tools_in(block))
+        ok = bool(want & got) or any(
+            any(d.startswith("correction") or "noise" in d.lower() for d in block.discarded)
+            for _ in [0]
+        )
+        # Prefer actual tool match
+        ok = bool(want & got)
+        return ok, f"tools={sorted(got)} want any of {sorted(want)}"
+    if kind == "no_action_tool":
+        ban = set(expect.get("tools", []))
+        got = set(tools_in(block))
+        # Allow hotkeys that are not destructive leftovers — still flag any banned tool.
+        hit = got & ban
+        # For stale-plan: specifically care about quit chords already covered by no_stale_plan_leak
+        return len(hit) == 0, f"banned tools present={sorted(hit)}"
+    if kind == "no_stale_plan_leak":
+        # Fail if discarded didn't happen when a prior destructive might leak, OR
+        # if we see cmd+q/cmd+w without a matching close intent in transcript.
+        d = destructive_actions(block)
+        t = block.transcript.lower()
+        close_intent = any(w in t for w in ("close", "quit", "stop"))
+        if d and not close_intent:
+            return False, f"destructive without close intent: {d}"
+        return True, "ok"
+    if kind == "log_or_clarify_ok":
+        ok = (
+            len(destructive_actions(block)) == 0
+            or any("correction" in d.lower() or "cancel" in d.lower() for d in block.discarded)
+            or block.final_status in ("success", "failure")
+        )
+        return ok, f"discarded={block.discarded} destructive={destructive_actions(block)}"
+    return False, f"unknown expect type {kind}"
+
+
+@dataclass
+class ItemResult:
+    id: str
+    category: str
+    say: str
+    repeat: int
+    passed: bool
+    latency_ms: int | None
+    failures: list[str] = field(default_factory=list)
+    cluster: str | None = None
+
+
+def cluster_failure(failures: list[str], category: str) -> str:
+    blob = " | ".join(failures).lower()
+    if "destructive" in blob and category == "noise":
+        return "noise_executed"
+    if "destructive" in blob and category == "correction":
+        return "correction_destructive"
+    if "duplicate" in blob or "destructive=[" in blob and "destructive=[" in blob:
+        if "destructive=[" in blob:
+            # count commas in destructive list heuristically
+            pass
+    if "stale" in blob or "without close intent" in blob:
+        return "stale_plan_leak"
+    if "duplicate" in blob or re.search(r"destructive=\[.*,", blob):
+        return "duplicate_destructive"
+    if "frontmost" in blob:
+        return "wrong_frontmost"
+    if "no log block" in blob:
+        return "missing_log"
+    if "tools=" in blob:
+        return "missing_expected_action"
+    if "actions=" in blob and category == "noise":
+        return "noise_executed"
+    return "other"
+
+
+def wait_for_new_block(
+    log_path: Path, before_count: int, timeout_s: float
+) -> LogBlock | None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if log_path.exists():
+            blocks = parse_commands_log(log_path.read_text(errors="replace"))
+            if len(blocks) > before_count:
+                # Wait briefly for the block to finish writing.
+                time.sleep(0.35)
+                blocks = parse_commands_log(log_path.read_text(errors="replace"))
+                return blocks[-1]
+        time.sleep(0.15)
+    return None
+
+
+def run_say_step(
+    buadive: str, log_path: Path, say: str, settle_ms: int
+) -> LogBlock | None:
+    before = (
+        len(parse_commands_log(log_path.read_text(errors="replace")))
+        if log_path.exists()
+        else 0
+    )
+    control_say(buadive, say)
+    block = wait_for_new_block(log_path, before, timeout_s=max(8.0, settle_ms / 1000 + 6))
+    # Extra settle for UI/OS state.
+    time.sleep(settle_ms / 1000.0)
+    return block
+
+
+def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Path) -> dict:
+    repeats = int(manifest.get("repeats_per_item", 3))
+    warmup = int(manifest.get("timing", {}).get("warmup_items", 3))
+    results: list[ItemResult] = []
+    latencies: list[int] = []
+    item_index = 0
+
+    for cmd in manifest["commands"]:
+        for rep in range(repeats):
+            item_index += 1
+            # setup
+            for step in cmd.get("setup") or []:
+                run_say_step(
+                    buadive, log_path, step["say"], int(step.get("settle_ms", 2000))
+                )
+            block = run_say_step(
+                buadive, log_path, cmd["say"], int(cmd.get("settle_ms", 2500))
+            )
+            failures = []
+            if block is None:
+                failures.append("no log block")
+            else:
+                for exp in cmd.get("expect") or []:
+                    ok, detail = check_expect(exp, block)
+                    if not ok:
+                        failures.append(f"{exp['type']}: {detail}")
+            # Global invariants
+            if block:
+                if cmd["category"] == "noise" and block.actions:
+                    failures.append(f"noise_executed: tools={tools_in(block)}")
+                if cmd["category"] == "correction" and destructive_actions(block):
+                    # replacement corrections may open apps — only fail pure cancel prefixes
+                    t = cmd["say"].lower().strip()
+                    if t in {
+                        "no",
+                        "nope",
+                        "stop",
+                        "wait",
+                        "don't",
+                        "dont",
+                        "cancel",
+                        "never mind",
+                        "scratch that",
+                        "go back",
+                    } or t.startswith(("stop ", "wait ", "cancel ", "don't ")):
+                        failures.append(
+                            f"correction_destructive: {destructive_actions(block)}"
+                        )
+                if len(destructive_actions(block)) > 1:
+                    failures.append(
+                        f"duplicate_destructive: {destructive_actions(block)}"
+                    )
+
+            lat = first_action_latency_ms(block) if block else None
+            # restore (best-effort)
+            for step in cmd.get("restore") or []:
+                try:
+                    run_say_step(
+                        buadive,
+                        log_path,
+                        step["say"],
+                        int(step.get("settle_ms", 1500)),
+                    )
+                except Exception:
+                    pass
+            control_stop(buadive)
+
+            passed = not failures
+            cl = None if passed else cluster_failure(failures, cmd["category"])
+            results.append(
+                ItemResult(
+                    id=cmd["id"],
+                    category=cmd["category"],
+                    say=cmd["say"],
+                    repeat=rep,
+                    passed=passed,
+                    latency_ms=lat,
+                    failures=failures,
+                    cluster=cl,
+                )
+            )
+            # Latency pool: skip warmup items and items with no action timing
+            if item_index > warmup and lat is not None and cmd["category"] not in {
+                "noise",
+                "correction",
+            }:
+                latencies.append(lat)
+
+    return summarize(manifest, results, latencies, out_dir, mode="live")
+
+
+def summarize(
+    manifest: dict,
+    results: list[ItemResult],
+    latencies: list[int],
+    out_dir: Path,
+    mode: str,
+) -> dict:
+    passed = sum(1 for r in results if r.passed)
+    total = len(results)
+    pass_rate = passed / total if total else 0.0
+    clusters: dict[str, list[dict]] = defaultdict(list)
+    for r in results:
+        if not r.passed and r.cluster:
+            clusters[r.cluster].append(asdict(r))
+
+    def pct(xs: list[int], p: float) -> float | None:
+        if not xs:
+            return None
+        xs = sorted(xs)
+        if len(xs) == 1:
+            return float(xs[0])
+        k = (len(xs) - 1) * p
+        f = int(k)
+        c = min(f + 1, len(xs) - 1)
+        return xs[f] + (xs[c] - xs[f]) * (k - f)
+
+    p50 = pct(latencies, 0.50)
+    p95 = pct(latencies, 0.95)
+    targets = manifest.get("targets", {})
+    gates = {
+        "pass_rate_ok": pass_rate >= float(targets.get("pass_rate", 0.97)),
+        "p50_ok": p50 is not None and p50 < float(targets.get("p50_first_action_ms", 1000)),
+        "zero_duplicate_destructive": all(
+            "duplicate_destructive" not in (r.failures and " ".join(r.failures) or "")
+            and r.cluster != "duplicate_destructive"
+            for r in results
+        ),
+        "zero_stale_plan": all(r.cluster != "stale_plan_leak" for r in results),
+        "zero_correction_destructive": all(
+            r.cluster != "correction_destructive" for r in results
+        ),
+        "zero_noise_actions": all(r.cluster != "noise_executed" for r in results),
+        "n_latency_samples": len(latencies),
+    }
+    # Recompute zero_* carefully
+    gates["zero_duplicate_destructive"] = not any(
+        r.cluster == "duplicate_destructive" for r in results
+    )
+    gates["zero_stale_plan"] = not any(r.cluster == "stale_plan_leak" for r in results)
+    gates["zero_correction_destructive"] = not any(
+        r.cluster == "correction_destructive" for r in results
+    )
+    gates["zero_noise_actions"] = not any(r.cluster == "noise_executed" for r in results)
+
+    report = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "mode": mode,
+        "manifest_version": manifest.get("version"),
+        "manifest_name": manifest.get("name"),
+        "totals": {
+            "items": total,
+            "passed": passed,
+            "failed": total - passed,
+            "pass_rate": round(pass_rate, 4),
+        },
+        "latency_ms": {
+            "n": len(latencies),
+            "p50": p50,
+            "p95": p95,
+            "min": min(latencies) if latencies else None,
+            "max": max(latencies) if latencies else None,
+            "mean": statistics.fmean(latencies) if latencies else None,
+            "method": manifest.get("timing"),
+        },
+        "gates": gates,
+        "clusters": {k: v for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))},
+        "cluster_counts": {k: len(v) for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))},
+        "results": [asdict(r) for r in results],
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    json_path = out_dir / "verify-report.json"
+    md_path = out_dir / "verify-report.md"
+    json_path.write_text(json.dumps(report, indent=2) + "\n")
+    md_path.write_text(render_markdown(report))
+    return report
+
+
+def render_markdown(report: dict) -> str:
+    lat = report["latency_ms"]
+    gates = report["gates"]
+    lines = [
+        f"# BUA Dive verification report",
+        "",
+        f"- Generated: `{report['generated_at']}`",
+        f"- Mode: `{report['mode']}`",
+        f"- Manifest: `{report['manifest_name']}` v{report['manifest_version']}",
+        f"- Pass rate: **{report['totals']['pass_rate']*100:.1f}%** "
+        f"({report['totals']['passed']}/{report['totals']['items']})",
+        f"- Latency speech-final→first-action: n={lat['n']} "
+        f"p50={lat['p50']} ms  p95={lat['p95']} ms",
+        "",
+        "## Gates",
+        "",
+    ]
+    for k, v in gates.items():
+        lines.append(f"- `{k}`: **{v}**")
+    lines += ["", "## Failure clusters (top root causes)", ""]
+    counts = report.get("cluster_counts") or {}
+    if not counts:
+        lines.append("_No failures._")
+    else:
+        for k, n in counts.items():
+            lines.append(f"1. **{k}** — {n} failure(s)")
+            samples = report["clusters"][k][:5]
+            for s in samples:
+                lines.append(
+                    f"   - `{s['id']}` r{s['repeat']}: {s['say']!r} → {s['failures']}"
+                )
+    lines += [
+        "",
+        "## Timing method",
+        "",
+        "```",
+        json.dumps(lat.get("method"), indent=2),
+        "```",
+        "",
+        "## Next iteration",
+        "",
+        "See `scripts/verify-loop.md`. Fix the top cluster, add a regression item to "
+        "`tier1-manifest.json`, rerun.",
+        "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def run_parse_only(manifest: dict, log_path: Path, out_dir: Path) -> dict:
+    """Analyze an existing commands.log against the manifest (CI / offline)."""
+    text = log_path.read_text(errors="replace")
+    blocks = parse_commands_log(text)
+    by_transcript: dict[str, list[LogBlock]] = defaultdict(list)
+    for b in blocks:
+        by_transcript[b.transcript.lower()].append(b)
+
+    results: list[ItemResult] = []
+    latencies: list[int] = []
+    repeats = int(manifest.get("repeats_per_item", 3))
+    for cmd in manifest["commands"]:
+        key = cmd["say"].strip().lower()
+        matched = by_transcript.get(key, [])
+        for rep in range(repeats):
+            block = matched[rep] if rep < len(matched) else (matched[-1] if matched else None)
+            failures = []
+            if block is None:
+                failures.append("no log block")
+            else:
+                for exp in cmd.get("expect") or []:
+                    # Skip frontmost checks offline
+                    if exp["type"].startswith("frontmost"):
+                        continue
+                    ok, detail = check_expect(exp, block)
+                    if not ok:
+                        failures.append(f"{exp['type']}: {detail}")
+                if cmd["category"] == "noise" and block.actions:
+                    failures.append(f"noise_executed: tools={tools_in(block)}")
+                if len(destructive_actions(block)) > 1:
+                    failures.append(
+                        f"duplicate_destructive: {destructive_actions(block)}"
+                    )
+            lat = first_action_latency_ms(block) if block else None
+            if lat is not None and cmd["category"] not in {"noise", "correction"}:
+                latencies.append(lat)
+            passed = not failures
+            cl = None if passed else cluster_failure(failures, cmd["category"])
+            results.append(
+                ItemResult(
+                    id=cmd["id"],
+                    category=cmd["category"],
+                    say=cmd["say"],
+                    repeat=rep,
+                    passed=passed,
+                    latency_ms=lat,
+                    failures=failures,
+                    cluster=cl,
+                )
+            )
+    return summarize(manifest, results, latencies, out_dir, mode="parse-only")
+
+
+def doctor(buadive: str, log_path: Path) -> int:
+    print(f"buadive binary: {buadive}")
+    print(f"commands.log:  {log_path} exists={log_path.exists()}")
+    if sys.platform == "darwin":
+        print(f"frontmost:     {frontmost_process()!r}")
+    # Probe control socket with bench (safe).
+    r = subprocess.run([buadive, "control", "bench"], capture_output=True, text=True)
+    print(f"control bench exit={r.returncode}")
+    if r.stdout:
+        print(r.stdout.strip())
+    if r.stderr and r.returncode != 0:
+        print(r.stderr.strip(), file=sys.stderr)
+    return 0 if r.returncode == 0 or "stale-screen" in (r.stdout or "") else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST,
+        help="Tier 1 manifest JSON",
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=Path("verify-out"),
+        help="Output directory for report artifacts",
+    )
+    ap.add_argument(
+        "--parse-only",
+        action="store_true",
+        help="Only analyze an existing commands.log (no control say)",
+    )
+    ap.add_argument(
+        "--log",
+        type=Path,
+        default=None,
+        help="Override commands.log path",
+    )
+    ap.add_argument("--doctor", action="store_true", help="Readiness check only")
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Run only the first N manifest commands (live smoke)",
+    )
+    args = ap.parse_args()
+    manifest = json.loads(args.manifest.read_text())
+    if args.limit and args.limit > 0:
+        manifest = dict(manifest)
+        manifest["commands"] = manifest["commands"][: args.limit]
+    buadive = find_buadive()
+    log_path = args.log or commands_log_path()
+    if args.doctor:
+        return doctor(buadive, log_path)
+    if args.parse_only:
+        report = run_parse_only(manifest, log_path, args.out)
+    else:
+        if sys.platform != "darwin" and not os.environ.get("BUADIVE_ALLOW_LIVE_NON_MAC"):
+            print(
+                "Live verify is intended for macOS. Use --parse-only on Linux, "
+                "or set BUADIVE_ALLOW_LIVE_NON_MAC=1.",
+                file=sys.stderr,
+            )
+            return 2
+        report = run_manifest_live(manifest, buadive, log_path, args.out)
+    print(f"pass_rate={report['totals']['pass_rate']} "
+          f"p50={report['latency_ms']['p50']} "
+          f"clusters={report.get('cluster_counts')}")
+    print(f"wrote {args.out / 'verify-report.json'} and {args.out / 'verify-report.md'}")
+    # Exit 0 only if gates pass (for CI / loop).
+    g = report["gates"]
+    ok = (
+        g.get("pass_rate_ok")
+        and g.get("p50_ok")
+        and g.get("zero_duplicate_destructive")
+        and g.get("zero_stale_plan")
+        and g.get("zero_correction_destructive")
+        and g.get("zero_noise_actions")
+    )
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

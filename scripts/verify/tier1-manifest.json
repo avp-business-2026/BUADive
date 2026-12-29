@@ -1,0 +1,2424 @@
+{
+  "version": 1,
+  "name": "buadive-tier1-smoke",
+  "description": "Tier 1 smoke: 120+ short voice-style commands; each item run 3x for >=360 samples.",
+  "repeats_per_item": 3,
+  "targets": {
+    "pass_rate": 0.97,
+    "p50_first_action_ms": 1000,
+    "zero_duplicate_destructive": true,
+    "zero_stale_plan_actions": true,
+    "zero_correction_destructive": true,
+    "zero_noise_actions": true
+  },
+  "timing": {
+    "clock": "commands.log timing lines (Instant::now from CommandLogEntry::begin at speech-final)",
+    "metric": "speech-final \u2192 first-action (ms)",
+    "warmup_items": 3,
+    "exclude": [
+      "setup/restore says",
+      "noise items with no first-action",
+      "failed runs with no action"
+    ],
+    "n_min": 360
+  },
+  "commands": [
+    {
+      "id": "open-calculator",
+      "say": "Open Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-textedit",
+      "say": "Open TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-notes",
+      "say": "Open Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-music",
+      "say": "Open Music",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-preview",
+      "say": "Open Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-terminal",
+      "say": "Open Terminal",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Terminal"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-system-settings",
+      "say": "Open System Settings",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "System Settings"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Close System Settings",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-007",
+      "say": "Can you open Calculator?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-008",
+      "say": "Launch TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-009",
+      "say": "Please open Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-010",
+      "say": "Open the Music app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-011",
+      "say": "Start Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-music-prefers-app",
+      "say": "Open music",
+      "category": "open_app_vs_folder",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        },
+        {
+          "type": "frontmost_process_not",
+          "contains": "Finder"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ],
+      "notes": "Must open Music.app, not ~/Music folder"
+    },
+    {
+      "id": "open-music-folder-explicit",
+      "say": "Open music folder",
+      "category": "open_app_vs_folder",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Finder"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Close this window",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "chrome-open",
+      "say": "Open Google Chrome",
+      "category": "browser",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Google Chrome"
+        }
+      ]
+    },
+    {
+      "id": "chrome-new-tab-example",
+      "say": "Open a new tab to example.com",
+      "category": "browser",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "open_url",
+            "hotkey"
+          ]
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Google Chrome",
+          "settle_ms": 3500
+        }
+      ]
+    },
+    {
+      "id": "chrome-close-tab",
+      "say": "Close this tab",
+      "category": "browser",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "chrome-quit",
+      "say": "Quit Google Chrome",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-00",
+      "say": "Open Chrome",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-01",
+      "say": "Go to example.com",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-02",
+      "say": "New tab",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-03",
+      "say": "Open a new tab",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-04",
+      "say": "Close the tab",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "browser-phrase-05",
+      "say": "Close this tab please",
+      "category": "browser",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "quit-calculator",
+      "say": "Quit Calculator",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "close-window-calculator",
+      "say": "Close Calculator",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "quit-textedit",
+      "say": "Quit TextEdit",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "close-window-textedit",
+      "say": "Close TextEdit",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "quit-notes",
+      "say": "Quit Notes",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Notes",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "close-window-notes",
+      "say": "Close Notes",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Notes",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "quit-preview",
+      "say": "Quit Preview",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Preview",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "close-window-preview",
+      "say": "Close Preview",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Preview",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "textedit-type-hello",
+      "say": "Type hello world",
+      "category": "typing",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "type_text",
+            "clipboard_write"
+          ]
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 3000
+        },
+        {
+          "say": "New document",
+          "settle_ms": 2000
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "textedit-type-short",
+      "say": "Type testing 123",
+      "category": "typing",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "type_text",
+            "clipboard_write"
+          ]
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 3000
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "spotlight-00",
+      "say": "Open Spotlight and search for Calculator",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "hotkey",
+            "spotlight",
+            "open_app",
+            "type_text"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Press escape",
+          "settle_ms": 800
+        }
+      ]
+    },
+    {
+      "id": "spotlight-01",
+      "say": "Search for Notes with Spotlight",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "hotkey",
+            "spotlight",
+            "open_app",
+            "type_text"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Press escape",
+          "settle_ms": 800
+        }
+      ]
+    },
+    {
+      "id": "spotlight-02",
+      "say": "Spotlight Calculator",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "hotkey",
+            "spotlight",
+            "open_app",
+            "type_text"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Press escape",
+          "settle_ms": 800
+        }
+      ]
+    },
+    {
+      "id": "correction-00",
+      "say": "no",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-01",
+      "say": "nope",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-02",
+      "say": "stop",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-03",
+      "say": "wait",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-04",
+      "say": "don't",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-05",
+      "say": "cancel",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-06",
+      "say": "never mind",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-07",
+      "say": "scratch that",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-08",
+      "say": "go back",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-09",
+      "say": "No, cancel",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-10",
+      "say": "No, stop",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-11",
+      "say": "No, not that",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-12",
+      "say": "No, go back",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-13",
+      "say": "Wait, stop",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-14",
+      "say": "Don't do that",
+      "category": "correction",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        },
+        {
+          "type": "log_or_clarify_ok"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ]
+    },
+    {
+      "id": "correction-replace-music",
+      "say": "No, open Music instead",
+      "category": "correction",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        },
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        },
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "noise-00",
+      "say": "\u306f\u3044",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-01",
+      "say": "uh",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-02",
+      "say": "um",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-03",
+      "say": "hmm",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-04",
+      "say": "yeah",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-05",
+      "say": "ok",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-06",
+      "say": "okay",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-07",
+      "say": "\u3048\u3048",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-08",
+      "say": "\u3046\u3093",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-09",
+      "say": "Saying that, uh,",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-10",
+      "say": "hai",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-11",
+      "say": "mm",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-12",
+      "say": "yep",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-13",
+      "say": "sure",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-14",
+      "say": "thanks",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-15",
+      "say": "\u3042",
+      "category": "noise",
+      "settle_ms": 1500,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-00a",
+      "say": "Uh, open another",
+      "category": "partial_restart",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-00b",
+      "say": "Open Calculator",
+      "category": "partial_restart",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-01a",
+      "say": "Open a new",
+      "category": "partial_restart",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-01b",
+      "say": "Open a new TextEdit document",
+      "category": "partial_restart",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-02a",
+      "say": "Can you show",
+      "category": "partial_restart",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-02b",
+      "say": "Can you show Calculator",
+      "category": "partial_restart",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-03a",
+      "say": "Close Goog",
+      "category": "partial_restart",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-03b",
+      "say": "Close Google Chrome",
+      "category": "partial_restart",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-04a",
+      "say": "Open Mus",
+      "category": "partial_restart",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_destructive_action"
+        }
+      ]
+    },
+    {
+      "id": "partial-restart-04b",
+      "say": "Open Music",
+      "category": "partial_restart",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ]
+    },
+    {
+      "id": "switch-calc-notes",
+      "say": "Switch to Notes",
+      "category": "switch",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        },
+        {
+          "say": "Open Notes",
+          "settle_ms": 2500
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1500
+        },
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "focus-calculator",
+      "say": "Focus Calculator",
+      "category": "switch",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        },
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 2500
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1500
+        },
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "double-close-guard",
+      "say": "Close this tab",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        },
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Google Chrome",
+          "settle_ms": 3500
+        },
+        {
+          "say": "Open a new tab to example.com",
+          "settle_ms": 3500
+        }
+      ]
+    },
+    {
+      "id": "close-youtube-style",
+      "say": "Close this window",
+      "category": "close_quit",
+      "settle_ms": 2500,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 3000
+        }
+      ]
+    },
+    {
+      "id": "verb-phrase-00",
+      "say": "Paste",
+      "category": "verbs",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "verb-phrase-01",
+      "say": "Press enter",
+      "category": "verbs",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "verb-phrase-02",
+      "say": "Confirm",
+      "category": "verbs",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "verb-phrase-03",
+      "say": "Go to the next desktop space",
+      "category": "verbs",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "verb-phrase-04",
+      "say": "Go to the previous desktop space",
+      "category": "verbs",
+      "settle_ms": 2000,
+      "expect": [
+        {
+          "type": "no_duplicate_destructive"
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-0",
+      "say": "Open Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-1",
+      "say": "Please open Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-2",
+      "say": "Can you open Calculator?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-3",
+      "say": "Launch Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-4",
+      "say": "I want to open Calculator",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-calculator-5",
+      "say": "Open the Calculator app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-0",
+      "say": "Open TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-1",
+      "say": "Please open TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-2",
+      "say": "Can you open TextEdit?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-3",
+      "say": "Launch TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-4",
+      "say": "I want to open TextEdit",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-textedit-5",
+      "say": "Open the TextEdit app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-0",
+      "say": "Open Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-1",
+      "say": "Please open Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-2",
+      "say": "Can you open Notes?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-3",
+      "say": "Launch Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-4",
+      "say": "I want to open Notes",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-notes-5",
+      "say": "Open the Notes app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-0",
+      "say": "Open Music",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-1",
+      "say": "Please open Music",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-2",
+      "say": "Can you open Music?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-3",
+      "say": "Launch Music",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-4",
+      "say": "I want to open Music",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-music-5",
+      "say": "Open the Music app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Music",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-preview-0",
+      "say": "Open Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-preview-1",
+      "say": "Please open Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-preview-2",
+      "say": "Can you open Preview?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-preview-3",
+      "say": "Launch Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-preview-4",
+      "say": "I want to open Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "stale-plan-seq-a",
+      "say": "Close Google Chrome",
+      "category": "stale_plan",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "log_action_once_destructive"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Google Chrome",
+          "settle_ms": 3500
+        }
+      ]
+    },
+    {
+      "id": "stale-plan-seq-b",
+      "say": "Can you open Notes?",
+      "category": "stale_plan",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        },
+        {
+          "type": "no_stale_plan_leak"
+        },
+        {
+          "type": "no_action_tool",
+          "tools": [
+            "hotkey"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Notes",
+          "settle_ms": 2000
+        }
+      ],
+      "notes": "Must not leak cmd+q from prior Close Chrome"
+    },
+    {
+      "id": "noise-extra-00",
+      "say": "mm hmm",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-01",
+      "say": "uh huh",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-02",
+      "say": "alright",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-03",
+      "say": "right",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-04",
+      "say": "oh",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-05",
+      "say": "ah",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "noise-extra-06",
+      "say": "erm",
+      "category": "noise",
+      "settle_ms": 1200,
+      "expect": [
+        {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-00a",
+      "say": "Open Calculator",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-00b",
+      "say": "No, open TextEdit",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Music",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 1000
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-01a",
+      "say": "Open Notes",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Notes"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-01b",
+      "say": "No, open Calculator",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Music",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 1000
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-02a",
+      "say": "Open Music",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Music"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-02b",
+      "say": "stop",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Music",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 1000
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-03a",
+      "say": "Open Preview",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-03b",
+      "say": "wait",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Music",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 1000
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-04a",
+      "say": "Open Terminal",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Terminal"
+        }
+      ]
+    },
+    {
+      "id": "corr-pair-04b",
+      "say": "cancel",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "no_stale_plan_leak"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Notes",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Music",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1000
+        },
+        {
+          "say": "Quit Terminal",
+          "settle_ms": 1000
+        }
+      ]
+    }
+  ]
+}

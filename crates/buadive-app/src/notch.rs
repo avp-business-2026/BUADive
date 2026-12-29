@@ -27,7 +27,7 @@ mod platform;
 #[cfg(unix)]
 pub use platform::attach;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use platform::control;
+pub use platform::{control, control_say};
 pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
@@ -243,6 +243,37 @@ fn toggle_mic(hwnd: Window) {
         st.last_tick = Instant::now();
         ensure_timer(hwnd, st, true);
     }
+}
+
+/// Inject a voice-final into the live companion (deterministic Mac verification; no mic).
+/// Goes through the same `SteerEvent::voice_final` → utterance gate → harness path as spoken
+/// commands, so `commands.log` records `timing: speech-final`.
+pub fn inject_voice_final(text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let mut guard = state_slot().lock();
+    let Some(st) = guard.as_mut() else {
+        tracing::warn!("inject_voice_final: notch not running");
+        return;
+    };
+    // Warm the same path wake-word listen uses before the utterance.
+    st.shared
+        .hub
+        .send(buadive_core::SteerEvent::prepare_session(""));
+    if let Some(commands) = buadive_core::app_command::parse(text) {
+        let _ = st.shared.hub.send_app_commands(&commands);
+    } else {
+        let words = text.split_whitespace().count().max(1);
+        st.shared.hub.send(
+            buadive_core::SteerEvent::voice_final(text, words)
+                .in_session(buadive_voice::next_session()),
+        );
+    }
+    st.last_tick = Instant::now();
+    drop(guard);
+    wake();
 }
 
 /// Start listening if the mic is off. Used by wake-word launchers (`buadive control listen`).
