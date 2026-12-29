@@ -14,6 +14,8 @@ pub enum ProviderKind {
     Kiro,
     Pi,
     OpenAiByok,
+    /// Direct xAI / Grok API (OpenAI-compatible HTTP with vision). Distinct from [`ProviderKind::Grok`] CLI.
+    XaiByok,
     AnthropicByok,
     GeminiByok,
     FreebuffByok,
@@ -44,6 +46,7 @@ impl ProviderKind {
             ProviderKind::Kiro,
             ProviderKind::Pi,
             ProviderKind::OpenAiByok,
+            ProviderKind::XaiByok,
             ProviderKind::AnthropicByok,
             ProviderKind::GeminiByok,
             ProviderKind::FreebuffByok,
@@ -61,6 +64,7 @@ impl ProviderKind {
             ProviderKind::Kiro => "kiro",
             ProviderKind::Pi => "pi",
             ProviderKind::OpenAiByok => "openai-byok",
+            ProviderKind::XaiByok => "xai-byok",
             ProviderKind::AnthropicByok => "anthropic-byok",
             ProviderKind::GeminiByok => "gemini-byok",
             ProviderKind::FreebuffByok => "freebuff-byok",
@@ -74,10 +78,11 @@ impl ProviderKind {
             ProviderKind::Claude => "Claude Code",
             ProviderKind::Cursor => "Cursor",
             ProviderKind::OpenCode => "OpenCode",
-            ProviderKind::Grok => "Grok",
+            ProviderKind::Grok => "Grok (CLI)",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Pi => "Pi",
             ProviderKind::OpenAiByok => "OpenAI (BYOK)",
+            ProviderKind::XaiByok => "xAI / Grok API",
             ProviderKind::AnthropicByok => "Anthropic (BYOK)",
             ProviderKind::GeminiByok => "Gemini (BYOK)",
             ProviderKind::FreebuffByok => "Freebuff (Codebuff SDK)",
@@ -91,10 +96,11 @@ impl ProviderKind {
             ProviderKind::Claude => "Claude",
             ProviderKind::Cursor => "Cursor",
             ProviderKind::OpenCode => "OpenCode",
-            ProviderKind::Grok => "Grok",
+            ProviderKind::Grok => "Grok CLI",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Pi => "Pi",
             ProviderKind::OpenAiByok => "OpenAI",
+            ProviderKind::XaiByok => "xAI Grok",
             ProviderKind::AnthropicByok => "Anthropic",
             ProviderKind::GeminiByok => "Gemini",
             ProviderKind::FreebuffByok => "Freebuff",
@@ -112,6 +118,7 @@ impl ProviderKind {
             "kiro" => Some(ProviderKind::Kiro),
             "pi" => Some(ProviderKind::Pi),
             "openai" | "openai-byok" => Some(ProviderKind::OpenAiByok),
+            "xai" | "xai-byok" | "grok-api" | "grok-byok" => Some(ProviderKind::XaiByok),
             "anthropic" | "anthropic-byok" => Some(ProviderKind::AnthropicByok),
             "freebuff" | "freebuff-byok" => Some(ProviderKind::FreebuffByok),
             "gemini" | "gemini-byok" => Some(ProviderKind::GeminiByok),
@@ -122,8 +129,17 @@ impl ProviderKind {
     pub fn is_byok(&self) -> bool {
         matches!(
             self,
-            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok | ProviderKind::FreebuffByok
+            ProviderKind::OpenAiByok
+                | ProviderKind::XaiByok
+                | ProviderKind::AnthropicByok
+                | ProviderKind::GeminiByok
+                | ProviderKind::FreebuffByok
         )
+    }
+
+    /// OpenAI-compatible chat/completions HTTP providers (including xAI).
+    pub fn is_openai_compatible_byok(&self) -> bool {
+        matches!(self, ProviderKind::OpenAiByok | ProviderKind::XaiByok)
     }
 
     pub fn supports_cli_isolation(&self) -> bool {
@@ -573,6 +589,12 @@ pub struct ByokConfig {
     pub openai_api_key: String,
     #[serde(default)]
     pub openai_base_url: String,
+    /// xAI / Grok API key (`XAI_API_KEY`). Kept separate from OpenAI so both can be configured.
+    #[serde(default)]
+    pub xai_api_key: String,
+    /// Defaults to `https://api.x.ai/v1` when empty. `https://api.grok.com/v1` is also accepted.
+    #[serde(default)]
+    pub xai_base_url: String,
     #[serde(default)]
     pub anthropic_api_key: String,
     #[serde(default)]
@@ -583,6 +605,21 @@ pub struct ByokConfig {
     pub freebuff_api_key: String,
     #[serde(default)]
     pub gemini_base_url: String,
+}
+
+/// Default OpenAI-compatible base URL for the xAI / Grok API.
+pub const XAI_DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
+
+impl ByokConfig {
+    /// Resolved xAI endpoint (trimmed, no trailing slash).
+    pub fn xai_base(&self) -> &str {
+        let trimmed = self.xai_base_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            XAI_DEFAULT_BASE_URL
+        } else {
+            trimmed
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -831,7 +868,15 @@ impl AppConfig {
         }
         let (model, effort) = self.account(&kind).map(|a| (a.model.clone(), a.effort))
             .or_else(|| self.default_models.get(&kind).cloned())
-            .unwrap_or((fallback.to_string(), self.reasoning_effort));
+            .unwrap_or_else(|| {
+                // xAI defaults to high effort server-side when omitted; start users on Low.
+                let effort = if kind == ProviderKind::XaiByok {
+                    ReasoningEffort::Low
+                } else {
+                    self.reasoning_effort
+                };
+                (fallback.to_string(), effort)
+            });
         self.provider = kind;
         self.model = model;
         self.reasoning_effort = effort;
@@ -938,7 +983,8 @@ impl AppConfig {
                 .with_context(|| format!("failed to create config dir {}", parent.display()))?;
         }
         let body = serde_json::to_string_pretty(self)?;
-        #[cfg(target_os = "linux")]
+        // Config holds plaintext API keys — keep the file owner-readable only on Unix (Linux + macOS).
+        #[cfg(unix)]
         {
             use std::{io::Write, os::unix::fs::OpenOptionsExt};
             let mut file = std::fs::OpenOptions::new()
@@ -946,10 +992,11 @@ impl AppConfig {
                 .write(true)
                 .truncate(true)
                 .mode(0o600)
-                .open(&path)?;
+                .open(&path)
+                .with_context(|| format!("failed to write config {}", path.display()))?;
             file.write_all(body.as_bytes())?;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(unix))]
         std::fs::write(&path, body)
             .with_context(|| format!("failed to write config {}", path.display()))?;
         Ok(())
@@ -971,6 +1018,10 @@ impl AppConfig {
             "claude-sonnet-5-5" => "Claude Sonnet 5.5".to_string(),
             "claude-fable-5-1" => "Claude Fable 5.1".to_string(),
             "claude-sonnet-4-6" => "Claude Sonnet 4.6".to_string(),
+            "grok-4.7" => "Grok 4.7".to_string(),
+            "grok-4.6" => "Grok 4.6".to_string(),
+            "grok-4.5" => "Grok 4.5".to_string(),
+            "grok-4.3" => "Grok 4.3".to_string(),
             other => other
                 .replace("gemini-4-", "")
                 .replace("gemini-", "")

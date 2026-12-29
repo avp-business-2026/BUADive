@@ -151,6 +151,8 @@ pub struct AppDeps {
     pub instance: Arc<crate::instance::Instance>,
     pub new_session_signal: Arc<AtomicBool>,
     pub start_in_background: bool,
+    /// Start the microphone once after the companion is ready (wake-word / `--listen`).
+    pub start_listening_on_open: bool,
 }
 
 // The capture thread may still be draining audio after a mute request.
@@ -182,6 +184,8 @@ pub struct CompanionState {
     hotkey_edit: TextEdit,
     openai_key_edit: TextEdit,
     openai_url_edit: TextEdit,
+    xai_key_edit: TextEdit,
+    xai_url_edit: TextEdit,
     anthropic_key_edit: TextEdit,
     anthropic_url_edit: TextEdit,
     gemini_key_edit: TextEdit,
@@ -261,6 +265,12 @@ impl CompanionState {
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
             openai_key_edit: TextEdit::new(&cfg.api().openai_api_key),
             openai_url_edit: TextEdit::new(&cfg.api().openai_base_url),
+            xai_key_edit: TextEdit::new(&cfg.api().xai_api_key),
+            xai_url_edit: TextEdit::new(if cfg.api().xai_base_url.trim().is_empty() {
+                buadive_core::XAI_DEFAULT_BASE_URL
+            } else {
+                cfg.api().xai_base_url.as_str()
+            }),
             anthropic_key_edit: TextEdit::new(&cfg.api().anthropic_api_key),
             anthropic_url_edit: TextEdit::new(&cfg.api().anthropic_base_url),
             gemini_key_edit: TextEdit::new(&cfg.api().gemini_api_key),
@@ -406,6 +416,8 @@ impl CompanionState {
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
             openai_key_edit: TextEdit::new(""),
             openai_url_edit: TextEdit::new(""),
+            xai_key_edit: TextEdit::new(""),
+            xai_url_edit: TextEdit::new(buadive_core::XAI_DEFAULT_BASE_URL),
             anthropic_key_edit: TextEdit::new(""),
             anthropic_url_edit: TextEdit::new(""),
             gemini_key_edit: TextEdit::new(""),
@@ -1144,6 +1156,13 @@ impl CompanionState {
             .map_or(&mut self.cfg_snapshot.byok, |a| &mut a.api);
         api.openai_api_key = self.openai_key_edit.text.trim().to_string();
         api.openai_base_url = self.openai_url_edit.text.trim().to_string();
+        api.xai_api_key = self.xai_key_edit.text.trim().to_string();
+        let xai_url = self.xai_url_edit.text.trim();
+        api.xai_base_url = if xai_url.is_empty() || xai_url.eq_ignore_ascii_case(buadive_core::XAI_DEFAULT_BASE_URL) {
+            String::new()
+        } else {
+            xai_url.to_string()
+        };
         api.anthropic_api_key = self.anthropic_key_edit.text.trim().to_string();
         api.anthropic_base_url = self.anthropic_url_edit.text.trim().to_string();
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
@@ -3682,7 +3701,7 @@ fn short_model(m: &str) -> String {
 }
 
 /// Inline BYOK API Key + Custom endpoint + live "Test API" card rendered right inside
-/// the OpenAI / Anthropic / Gemini provider area in Settings → Model.
+/// the OpenAI / xAI / Anthropic / Gemini provider area in Settings → Model.
 fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let (key_label, key_placeholder, url_placeholder, key_edit, kind) =
         match s.cfg_snapshot.provider {
@@ -3692,6 +3711,13 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "https://api.openai.com/v1",
                 &s.openai_key_edit,
                 ProviderKind::OpenAiByok,
+            ),
+            ProviderKind::XaiByok => (
+                "xAI access key",
+                "xai-...",
+                buadive_core::XAI_DEFAULT_BASE_URL,
+                &s.xai_key_edit,
+                ProviderKind::XaiByok,
             ),
             ProviderKind::AnthropicByok => (
                 "Anthropic access key",
@@ -3722,6 +3748,14 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
             .width(None)
             .placeholder(key_placeholder)
             .on_edit(|s: &mut CompanionState| &mut s.openai_key_edit)
+            .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
+            .label(key_label)
+            .build(k),
+        ProviderKind::XaiByok => TextInput::new(key_edit)
+            .secure()
+            .width(None)
+            .placeholder(key_placeholder)
+            .on_edit(|s: &mut CompanionState| &mut s.xai_key_edit)
             .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
             .label(key_label)
             .build(k),
@@ -3758,6 +3792,13 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
             .on_edit(|s: &mut CompanionState| &mut s.openai_url_edit)
             .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
             .label("Custom endpoint")
+            .build(k),
+        ProviderKind::XaiByok => TextInput::new(&s.xai_url_edit)
+            .width(None)
+            .placeholder(url_placeholder)
+            .on_edit(|s: &mut CompanionState| &mut s.xai_url_edit)
+            .on_blur(|s: &mut CompanionState, _| s.commit_config(true))
+            .label("API endpoint")
             .build(k),
         ProviderKind::AnthropicByok => TextInput::new(&s.anthropic_url_edit)
             .width(None)
@@ -3807,7 +3848,11 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
                         .shrink()
                         .min_w(0.0)
                         .gap(4.0)
-                        .child(field_label(if kind == ProviderKind::FreebuffByok { "Freebuff credits unavailable" } else { "Custom endpoint (optional)" }))
+                        .child(field_label(match kind {
+                            ProviderKind::FreebuffByok => "Freebuff credits unavailable",
+                            ProviderKind::XaiByok => "API endpoint",
+                            _ => "Custom endpoint (optional)",
+                        }))
                         .child(url_input),
                 ),
         )
@@ -3845,6 +3890,41 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
                         ),
                 );
             }
+            presets
+        } else if kind == ProviderKind::XaiByok {
+            let mut presets = row().w_full().flex_wrap().gap(6.0).items_center();
+            presets = presets.child(field_label("Presets"));
+            for (label, url) in [
+                ("api.x.ai", buadive_core::XAI_DEFAULT_BASE_URL),
+                ("api.grok.com", "https://api.grok.com/v1"),
+            ] {
+                let active = s.xai_url_edit.text.trim().eq_ignore_ascii_case(url)
+                    || (url == buadive_core::XAI_DEFAULT_BASE_URL
+                        && s.xai_url_edit.text.trim().is_empty());
+                let target_url = url.to_string();
+                presets = presets.child(
+                    row()
+                        .key(format!("xai-preset-{label}"))
+                        .px(8.0)
+                        .py(4.0)
+                        .radius(5.0)
+                        .fill(if active { bg_hover() } else { bg_elevated() })
+                        .border(1.0, if active { text_primary().alpha(0.55) } else { border_subtle() })
+                        .hover(bg_hover())
+                        .on_press(move |s: &mut CompanionState| {
+                            s.xai_url_edit = TextEdit::new(&target_url);
+                            s.commit_config(true);
+                        })
+                        .child(
+                            text(label)
+                                .font(inter_style(11.0, if active { 600.0 } else { 400.0 }).lh(14.0))
+                                .color(if active { text_primary() } else { text_muted() }),
+                        ),
+                );
+            }
+            presets = presets.child(
+                field_label("Vision-capable Grok API. Distinct from the Grok CLI provider."),
+            );
             presets
         } else {
             row()
@@ -4022,6 +4102,29 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
             }
             #[cfg(unix)]
             crate::notch::attach(ready_handle.clone());
+            if ready_deps.start_listening_on_open {
+                let listen_deps = Arc::clone(&ready_deps);
+                let listen_handle = ready_handle.clone();
+                ready_deps.runtime.spawn(async move {
+                    // Wait briefly for the STT engine / audio device to come up.
+                    for _ in 0..50 {
+                        if listen_deps.voice.ui_state().ready {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    if !listen_deps.voice.is_listening() && listen_deps.voice.ui_state().ready {
+                        listen_deps.voice.start_listening();
+                        listen_deps.hub.send(buadive_core::SteerEvent::prepare_session(""));
+                        listen_deps.open_companion_signal.store(true, Ordering::SeqCst);
+                        crate::notch::wake();
+                        let voice = listen_deps.companion_voice();
+                        listen_handle.update(move |s, _| {
+                            s.voice_ui = voice;
+                        });
+                    }
+                });
+            }
             if !welcome_marker().is_file() {
                 let intro = ready_handle.clone();
                 ready_deps.runtime.spawn(async move {
@@ -4121,8 +4224,17 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         .open_companion_signal
                         .swap(false, Ordering::SeqCst)
                         | pulse_deps.instance.open_requested();
+                    let listen_req = pulse_deps.instance.listen_requested();
+                    if listen_req
+                        && !pulse_deps.voice.is_listening()
+                        && pulse_deps.voice.ui_state().ready
+                    {
+                        pulse_deps.voice.start_listening();
+                        pulse_deps.hub.send(buadive_core::SteerEvent::prepare_session(""));
+                        crate::notch::wake();
+                    }
 
-                    if open_req { pulse_handle.open(); }
+                    if open_req || listen_req { pulse_handle.open(); }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
                     let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.last_error.clone());

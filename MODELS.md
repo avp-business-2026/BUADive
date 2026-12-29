@@ -1,6 +1,19 @@
 # BUA Dive Model Guide
 
-BUA Dive works with your existing AI subscriptions (**OpenCode, ChatGPT / Codex, Antigravity, Claude Code, Cursor, Grok, Kiro, Pi**) or direct API keys (**OpenAI, Anthropic, Gemini**). Because Dive keeps provider CLIs warm in the background, real-world responsiveness is governed by **warm turn latency** rather than first-launch startup time.
+BUA Dive works with your existing AI subscriptions (**OpenCode, ChatGPT / Codex, Antigravity, Claude Code, Cursor, Grok CLI, Kiro, Pi**) or direct API keys (**OpenAI, xAI / Grok API, Anthropic, Gemini**). Because Dive keeps provider CLIs warm in the background, real-world responsiveness is governed by **warm turn latency** rather than first-launch startup time.
+
+### xAI / Grok API (recommended for Mac mini + Grok)
+
+Use **Settings → Providers → xAI Grok** (not Grok CLI). Config:
+
+| Setting | Value |
+| --- | --- |
+| Endpoint | `https://api.x.ai/v1` (or `https://api.grok.com/v1`) |
+| Model | `grok-4.7` |
+| Effort | **Low** (default for latency-sensitive agent loops; Off maps to Low on 4.5+) |
+| Key | `XAI_API_KEY` from the Grok console |
+
+BUA Dive always sends an explicit `reasoning_effort` for Grok (xAI defaults to **high** when omitted), uses image `detail: high` for screenshots, and sets `x-grok-conv-id` for prompt-cache sticky routing. Streaming actions are enabled for this provider.
 
 ---
 

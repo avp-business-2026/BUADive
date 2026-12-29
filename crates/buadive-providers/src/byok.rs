@@ -3,6 +3,7 @@ use anyhow::{anyhow, Result};
 use buadive_core::{ByokConfig, ProviderKind, ReasoningEffort};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, Notify};
@@ -88,7 +89,9 @@ impl WarmByokClient {
         };
         let empty: Vec<(String, String)> = Vec::new();
         let (raw_text, _) = match kind {
-            ProviderKind::OpenAiByok => self.send_openai(byok, &req, &empty, None).await?,
+            ProviderKind::OpenAiByok | ProviderKind::XaiByok => {
+                self.send_openai(kind, byok, &req, &empty, None).await?
+            }
             ProviderKind::AnthropicByok => self.send_anthropic(byok, &req, &empty, None).await?,
             ProviderKind::FreebuffByok => crate::freebuff::send(byok, &req, &empty).await?,
             ProviderKind::GeminiByok => self.send_gemini(byok, &req, &empty, None).await?,
@@ -121,8 +124,9 @@ impl WarmByokClient {
 
         let fut = async {
             match kind {
-                ProviderKind::OpenAiByok => {
-                    self.send_openai(byok, req, &history, delta_tx.as_ref()).await
+                ProviderKind::OpenAiByok | ProviderKind::XaiByok => {
+                    self.send_openai(kind, byok, req, &history, delta_tx.as_ref())
+                        .await
                 }
                 ProviderKind::AnthropicByok => {
                     self.send_anthropic(byok, req, &history, delta_tx.as_ref()).await
@@ -167,20 +171,14 @@ impl WarmByokClient {
 
     async fn send_openai(
         &self,
+        kind: &ProviderKind,
         byok: &ByokConfig,
         req: &TurnRequest,
         history: &[(String, String)],
         delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<(String, String)> {
-        let key = byok.openai_api_key.trim();
-        if key.is_empty() {
-            return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
-        }
-        let base = if byok.openai_base_url.trim().is_empty() {
-            "https://api.openai.com/v1"
-        } else {
-            byok.openai_base_url.trim_end_matches('/')
-        };
+        let (key, base) = openai_compatible_auth(kind, byok)?;
+        let xai = *kind == ProviderKind::XaiByok || is_xai_endpoint(base) || is_grok_model(&req.model);
 
         let mut messages: Vec<Value> = Vec::with_capacity(history.len() * 2 + 2);
         if !req.system_prompt.is_empty() {
@@ -195,7 +193,14 @@ impl WarmByokClient {
         } else {
             let mut user_parts = vec![json!({ "type": "text", "text": req.prompt })];
             for img in &req.images {
-                let detail = if img.base64_data.len() <= 24_000 { "low" } else { "auto" };
+                // xAI docs show detail "high" for image understanding; small OpenAI frames stay "low".
+                let detail = if xai {
+                    "high"
+                } else if img.base64_data.len() <= 24_000 {
+                    "low"
+                } else {
+                    "auto"
+                };
                 user_parts.push(json!({
                     "type": "image_url",
                     "image_url": {
@@ -212,7 +217,15 @@ impl WarmByokClient {
             "messages": messages,
             "stream": true
         });
-        if is_openai_reasoning_model(&req.model) {
+        if xai || is_grok_model(&req.model) {
+            // Grok defaults to high effort when omitted — always send an explicit low-latency value.
+            let effort = grok_reasoning_effort(&req.model, req.effort);
+            body["reasoning_effort"] = json!(effort);
+            // Only cap tokens when reasoning is truly off (grok-4.3 "none"). Off→low must not use 512.
+            if effort == "none" {
+                body["max_tokens"] = json!(byok_max_output_tokens(&req.prompt));
+            }
+        } else if is_openai_reasoning_model(&req.model) {
             body["reasoning_effort"] = json!(openai_reasoning_effort(&req.model, req.effort));
             if req.effort == ReasoningEffort::None {
                 body["max_completion_tokens"] = json!(byok_max_output_tokens(&req.prompt));
@@ -224,13 +237,16 @@ impl WarmByokClient {
             }
         }
 
-        let resp = self
+        let mut request = self
             .http
             .post(format!("{}/chat/completions", base))
             .bearer_auth(key)
-            .json(&body)
-            .send()
-            .await?;
+            .json(&body);
+        if xai {
+            // Sticky routing for prompt-cache hits across multi-turn agent loops (xAI docs).
+            request = request.header("x-grok-conv-id", grok_conv_id(&req.system_prompt, &req.model));
+        }
+        let resp = request.send().await?;
         let resp = ensure_success(resp, key).await?;
 
         read_sse_or_json(resp, SseVendor::OpenAi, delta_tx).await
@@ -647,6 +663,81 @@ fn is_openai_reasoning_model(model: &str) -> bool {
         || m.starts_with("gpt-6")
 }
 
+fn is_grok_model(model: &str) -> bool {
+    model.trim().to_ascii_lowercase().starts_with("grok-")
+}
+
+fn is_xai_endpoint(base: &str) -> bool {
+    let b = base.trim().to_ascii_lowercase();
+    b.contains("api.x.ai") || b.contains("api.grok.com")
+}
+
+fn openai_compatible_auth<'a>(
+    kind: &ProviderKind,
+    byok: &'a ByokConfig,
+) -> Result<(&'a str, &'a str)> {
+    match kind {
+        ProviderKind::XaiByok => {
+            let key = byok.xai_api_key.trim();
+            if key.is_empty() {
+                return Err(anyhow!("xAI API key is empty — set it in Settings → Providers"));
+            }
+            Ok((key, byok.xai_base()))
+        }
+        ProviderKind::OpenAiByok => {
+            let key = byok.openai_api_key.trim();
+            if key.is_empty() {
+                return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
+            }
+            let base = if byok.openai_base_url.trim().is_empty() {
+                "https://api.openai.com/v1"
+            } else {
+                byok.openai_base_url.trim_end_matches('/')
+            };
+            Ok((key, base))
+        }
+        _ => Err(anyhow!("not an OpenAI-compatible BYOK provider")),
+    }
+}
+
+/// Map BUA Dive effort to a value xAI accepts for this Grok model.
+/// Defaults without a parameter are high on grok-4.5+; only grok-4.3 accepts `"none"`.
+fn grok_reasoning_effort(model: &str, effort: ReasoningEffort) -> &'static str {
+    let m = model.trim().to_ascii_lowercase();
+    match effort {
+        ReasoningEffort::None => {
+            // grok-4.3 (and older) accept "none"; grok-4.5+ reject it with HTTP 400.
+            if m.starts_with("grok-4.3")
+                || m.starts_with("grok-4-3")
+                || m.starts_with("grok-3")
+                || m.starts_with("grok-2")
+            {
+                "none"
+            } else {
+                "low"
+            }
+        }
+        ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+        ReasoningEffort::XHigh => {
+            // xhigh is available on grok-4.6+; grok-4.5 treats it as high.
+            if m.starts_with("grok-4.5") || m.starts_with("grok-4-5") {
+                "high"
+            } else {
+                "xhigh"
+            }
+        }
+    }
+}
+
+fn grok_conv_id(system_prompt: &str, model: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    system_prompt.hash(&mut hasher);
+    model.hash(&mut hasher);
+    format!("buadive-{:016x}", hasher.finish())
+}
+
 fn byok_max_output_tokens(prompt: &str) -> u32 {
     let low = prompt.to_ascii_lowercase();
     if low.contains("draw_strokes")
@@ -701,6 +792,21 @@ mod tests {
         assert_eq!(openai_reasoning_effort("o3-mini", ReasoningEffort::None), "low");
         assert_eq!(gemini_thinking_budget("gemini-2.5-flash", ReasoningEffort::None), Some(0));
         assert_eq!(gemini_thinking_budget("gemini-2.5-pro", ReasoningEffort::None), Some(128));
+    }
+
+    #[test]
+    fn grok_effort_maps_valid_values_per_model() {
+        // Off on grok-4.7 must become low (API rejects "none").
+        assert_eq!(grok_reasoning_effort("grok-4.7", ReasoningEffort::None), "low");
+        assert_eq!(grok_reasoning_effort("grok-4.6", ReasoningEffort::None), "low");
+        assert_eq!(grok_reasoning_effort("grok-4.5", ReasoningEffort::None), "low");
+        assert_eq!(grok_reasoning_effort("grok-4.3", ReasoningEffort::None), "none");
+        assert_eq!(grok_reasoning_effort("grok-4.7", ReasoningEffort::Low), "low");
+        assert_eq!(grok_reasoning_effort("grok-4.7", ReasoningEffort::XHigh), "xhigh");
+        assert_eq!(grok_reasoning_effort("grok-4.5", ReasoningEffort::XHigh), "high");
+        assert!(is_xai_endpoint(buadive_core::XAI_DEFAULT_BASE_URL));
+        assert!(is_xai_endpoint("https://api.grok.com/v1"));
+        assert!(!is_xai_endpoint("https://api.openai.com/v1"));
     }
 
     async fn spawn_mock_http(
@@ -830,6 +936,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn xai_byok_sends_low_effort_high_image_detail_and_cache_header() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"done\\\":\\\"ok\\\"}\"}}]}\n\ndata: [DONE]\n\n"
+            .to_string();
+        let (base, srv) = spawn_mock_http(vec![("text/event-stream", sse)]).await;
+        let client = WarmByokClient::new();
+        let cfg = ByokConfig {
+            xai_api_key: "xai-test".into(),
+            xai_base_url: base,
+            ..Default::default()
+        };
+        let r = client
+            .send_turn(
+                &ProviderKind::XaiByok,
+                &cfg,
+                &TurnRequest {
+                    system_prompt: "SYS_XAI".into(),
+                    prompt: "Click Submit".into(),
+                    images: vec![ChatImage {
+                        mime_type: "image/jpeg".into(),
+                        base64_data: "QUJD".into(),
+                    }],
+                    model: "grok-4.7".into(),
+                    // Off must map to low for grok-4.7 — never "none", never 512 max_tokens.
+                    effort: ReasoningEffort::None,
+                    codex_fast: false,
+                    new_session: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.raw_text, "{\"done\":\"ok\"}");
+        let reqs = srv.await.unwrap();
+        let body = &reqs[0];
+        assert!(body.contains("\"reasoning_effort\":\"low\""), "{body}");
+        assert!(!body.contains("\"reasoning_effort\":\"none\""), "{body}");
+        assert!(!body.contains("\"max_tokens\":512"), "{body}");
+        assert!(body.contains("\"detail\":\"high\""), "{body}");
+        assert!(body.contains("x-grok-conv-id"), "{body}");
+        assert!(!body.contains("\"temperature\""), "{body}");
     }
 
     #[tokio::test]
@@ -1098,6 +1247,7 @@ mod tests {
                     gemini_api_key: "test".into(),
                     freebuff_api_key: String::new(),
                     gemini_base_url: base,
+                    ..Default::default()
                 };
                 let request = TurnRequest {
                     system_prompt: String::new(),
@@ -1185,6 +1335,7 @@ mod tests {
                 gemini_api_key: secret.into(),
                 freebuff_api_key: String::new(),
                 gemini_base_url: base,
+                ..Default::default()
             };
             let request = TurnRequest {
                 system_prompt: String::new(),

@@ -44,7 +44,11 @@ This requests priority processing for supported Codex models and can use more cr
 
 Open **Settings → Providers → + Add provider**. Choose Codex, Claude or Antigravity, name the account, then choose **Sign in**. The vendor CLI opens its own login window. Select **Default** to return to the login you already use on this PC. Each named account has a separate CLI directory, model and reasoning effort.
 
-For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file. Keep that file private.
+For an API connection, choose **OpenAI compatible**, **xAI / Grok API**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file (owner-only permissions on Linux and macOS). Keep that file private.
+
+#### xAI / Grok API (vision)
+
+Distinct from the **Grok (CLI)** subscription provider (no vision). In **Settings → Providers**, pick **xAI Grok**, paste your `XAI_API_KEY`, leave the endpoint at `https://api.x.ai/v1` (or `https://api.grok.com/v1`), choose **Grok 4.7**, and set effort to **Low** for desktop latency. Off maps to Low on Grok 4.5+ (only Grok 4.3 accepts true Off/`none`).
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 
@@ -161,6 +165,25 @@ An update that isn't signed with the same Developer ID counts as a new app to ma
 Voice commands leave out videos and other sound playing on the Mac. To leave out other people and noise too, start listening, open **Settings → Voice → Voice Isolation** and choose **Voice Isolation**. macOS remembers the choice.
 
 What differs on a Mac: the notch sits at the top of the main display, below the camera housing if there is one. Clicking the menu bar icon toggles the mic, and right-clicking it opens or quits the app. **Close to tray** is called **Close to menu bar**. Settings live in `~/Library/Application Support/BUADive-Computer`. A click that Accessibility can't perform moves the pointer and puts it back. Shortcuts are typed by key position on a US layout.
+
+### Wake word → start listening (macOS / Linux)
+
+A wake-word script (for example “Hey Friday”) can open the mic without toggling it off:
+
+```sh
+# If BUA Dive is already running, start listening (does not toggle off)
+buadive control listen
+
+# Or start the app and listen (also asks a running copy to listen)
+buadive --listen
+# same as:
+buadive gui --listen
+
+# Typical wake-word one-liner
+buadive control listen 2>/dev/null || buadive --listen
+```
+
+Other control actions: `buadive control toggle-mic`, `buadive control stop`, `buadive control lens`.
 
 ## Install on Linux
 

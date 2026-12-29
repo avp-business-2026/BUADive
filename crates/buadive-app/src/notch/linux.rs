@@ -21,6 +21,8 @@ pub(super) struct Window;
 enum Input {
     Wake,
     Toggle,
+    /// Start listening (wake-word); no-op if already listening.
+    Listen,
     Lens,
     ToggleMode,
     Stop,
@@ -130,6 +132,7 @@ fn handle(input: Input) {
             }
         }
         Input::Toggle => toggle_mic(Window),
+        Input::Listen => start_listening_mic(Window),
         Input::Lens => trigger_dive_lens_point(Window),
         Input::ToggleMode => toggle_notch_mode(Window),
         Input::Wake => {

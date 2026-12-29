@@ -39,6 +39,7 @@ fn guide(kind: &ProviderKind) -> Option<&'static str> {
         Cursor => "https://cursor.com/docs/cli/installation",
         Kiro => "https://kiro.dev/docs/cli/",
         Grok => "https://docs.x.ai/",
+        XaiByok => "https://docs.grok.com/",
         Pi => "https://pi.dev/",
         _ => return None,
     })

@@ -1,4 +1,6 @@
 //! AppKit host for the notch. A worker thread runs the animation, the main thread owns the panel.
+#[path = "control.rs"]
+mod control;
 use super::*;
 use crate::companion::CompanionState;
 use buadive_cursor::panel::{image_from_pixmap, new_panel, on_main, show_image};
@@ -11,6 +13,7 @@ use rune::{AppHandle, Shortcut, ShortcutId, Tray, TrayEvent, TrayIcon, TrayItem,
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+pub use control::control;
 
 pub(super) use buadive_cursor::panel::escape_down;
 
@@ -28,8 +31,11 @@ pub(super) struct Window;
 enum Input {
     Wake,
     Toggle,
+    /// Start listening (wake-word); no-op if already listening.
+    Listen,
     Lens,
     ToggleMode,
+    Stop,
     Hover(f64, f64),
     Leave,
     Click(f64, f64),
@@ -182,6 +188,9 @@ fn create(mtm: MainThreadMarker, open_companion: Arc<AtomicBool>, quit: Arc<Atom
 pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     let (tx, rx) = channel();
     INPUT.set(tx).map_err(|_| anyhow!("The notch is already running"))?;
+    if let Err(e) = control::listen() {
+        tracing::warn!("Wake-word / control socket unavailable: {e}");
+    }
     let (open_companion, quit) = (Arc::clone(&shared.open_companion), Arc::clone(&shared.quit));
     on_main(move |mtm| create(mtm, open_companion, quit));
     wake();
@@ -225,7 +234,16 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
 
 fn handle(input: Input) {
     match input {
+        Input::Stop => {
+            if let Some(st) = state_slot().lock().as_mut() {
+                st.shared.hub.request_cancel();
+                st.shared.harness.lens.clear();
+                buadive_cursor::emergency_release_all_inputs();
+                buadive_cursor::clear_caption();
+            }
+        }
         Input::Toggle => toggle_mic(Window),
+        Input::Listen => start_listening_mic(Window),
         Input::Lens => trigger_dive_lens_point(Window),
         Input::ToggleMode => toggle_notch_mode(Window),
         Input::Wake => {

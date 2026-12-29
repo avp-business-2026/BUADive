@@ -26,6 +26,10 @@ fn event_name(config: &Path) -> HSTRING {
 
 /// Returns `None` after asking the copy that already runs to show its window.
 pub fn claim(config: &Path) -> Option<Instance> {
+    claim_with(config, false)
+}
+
+pub fn claim_with(config: &Path, _listen: bool) -> Option<Instance> {
     let name = event_name(config);
     unsafe {
         let event = match CreateEventW(None, false, false, &name) {
@@ -56,6 +60,11 @@ impl Instance {
         self.0.lock().as_ref().is_some_and(|event| unsafe {
             WaitForSingleObject(HANDLE(event.as_raw_handle()), 0) == WAIT_OBJECT_0
         })
+    }
+
+    /// Wake-word listen handoff is Unix-only today.
+    pub fn listen_requested(&self) -> bool {
+        false
     }
 
     /// Lets the next launch start normally. Call before restarting for an update.

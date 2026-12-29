@@ -41,16 +41,19 @@ use std::time::Duration;
     about = "BUA Dive: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
+    /// Start listening after the companion opens (wake-word launchers). Also: `buadive control listen`.
+    #[arg(long, global = true)]
+    listen: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Control the running companion from a Linux desktop shortcut
-    #[cfg(target_os = "linux")]
+    /// Control the running companion (Linux / macOS). Wake-word scripts use `listen`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Control {
-        #[arg(value_parser = ["toggle-mic", "lens", "stop"])]
+        #[arg(value_parser = ["toggle-mic", "listen", "lens", "stop"])]
         action: String,
     },
     /// Launch Dynamic Notch + Full Companion Observability App (default)
@@ -58,6 +61,9 @@ enum Commands {
         /// Start silently in the system tray with Dynamic Notch active (used for login startup)
         #[arg(long)]
         background: bool,
+        /// Start listening for voice after the companion opens (wake-word launchers)
+        #[arg(long)]
+        listen: bool,
     },
     /// Run a live desktop task and print the full observability trace + timings
     Run {
@@ -222,6 +228,7 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    let listen_flag = cli.listen;
     #[cfg(windows)]
     if cli.command.is_none() {
         let path = std::env::current_exe()?;
@@ -244,10 +251,13 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
 
-    match cli.command.unwrap_or(Commands::Gui { background: false }) {
-        #[cfg(target_os = "linux")]
+    match cli.command.unwrap_or(Commands::Gui {
+        background: false,
+        listen: false,
+    }) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Commands::Control { action } => notch::control(&action),
-        Commands::Gui { background } => run_gui(rt, background),
+        Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),
         Commands::Run {
             goal,
             provider,
@@ -417,8 +427,22 @@ fn run_desktop_task(
     rt.block_on(waiter)??
 }
 
-fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()> {
-    let Some(instance) = instance::claim(&AppConfig::config_path()).map(Arc::new) else {
+fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listening: bool) -> Result<()> {
+    let config_path = AppConfig::config_path();
+    let Some(instance) = (if start_listening {
+        instance::claim_with(&config_path, true)
+    } else {
+        instance::claim(&config_path)
+    })
+    .map(Arc::new) else {
+        // Another copy is already running; claim_with asked it to open (and listen if requested).
+        // Also poke the control socket when available so wake-word scripts work without a relaunch.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if start_listening {
+            if let Err(e) = notch::control("listen") {
+                tracing::debug!("Control listen after relaunch: {e:#}");
+            }
+        }
         return Ok(());
     };
     updates::cleanup_stale();
@@ -654,6 +678,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         instance: Arc::clone(&instance),
         new_session_signal,
         start_in_background,
+        start_listening_on_open: start_listening,
     });
 
     companion::run_rune_companion(deps);

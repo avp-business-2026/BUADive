@@ -2983,6 +2983,7 @@ impl AgentHarness {
                     | buadive_core::ProviderKind::Claude
                     | buadive_core::ProviderKind::Antigravity
                     | buadive_core::ProviderKind::OpenAiByok
+                    | buadive_core::ProviderKind::XaiByok
                     | buadive_core::ProviderKind::AnthropicByok
                     | buadive_core::ProviderKind::GeminiByok
             );

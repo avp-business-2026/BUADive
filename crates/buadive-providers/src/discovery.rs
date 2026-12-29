@@ -73,7 +73,7 @@ pub fn command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Grok => "grok",
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Pi => "pi",
-        ProviderKind::OpenAiByok => "http",
+        ProviderKind::OpenAiByok | ProviderKind::XaiByok => "http",
         ProviderKind::AnthropicByok => "http",
         ProviderKind::FreebuffByok => "node",
         ProviderKind::GeminiByok => "http",
@@ -91,6 +91,7 @@ pub fn login_command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Kiro => "kiro-cli login",
         ProviderKind::Pi => "pi login",
         ProviderKind::OpenAiByok => "Set OpenAI API key in Settings",
+        ProviderKind::XaiByok => "Set xAI API key in Settings",
         ProviderKind::AnthropicByok => "Set Anthropic API key in Settings",
         ProviderKind::FreebuffByok => "Set Codebuff API key in Settings",
         ProviderKind::GeminiByok => "Set Gemini API key in Settings",
@@ -108,9 +109,10 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Grok => "grok-session",
         ProviderKind::Pi => "pi-cli",
         ProviderKind::FreebuffByok => "codebuff-sdk",
-        ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => {
-            "byok-http-sse"
-        }
+        ProviderKind::OpenAiByok
+        | ProviderKind::XaiByok
+        | ProviderKind::AnthropicByok
+        | ProviderKind::GeminiByok => "byok-http-sse",
     }
 }
 
@@ -188,6 +190,33 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
         ProviderKind::Grok => vec![
             ModelInfo { id: "grok-4.7".into(), name: "Grok 4.7".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "grok-4.6".into(), name: "Grok 4.6".into(), description: "".into(), supported_efforts: effort_none() },
+        ],
+        ProviderKind::XaiByok => vec![
+            // Low is the latency-sensitive default for agentic desktop control (xAI docs).
+            ModelInfo {
+                id: "grok-4.7".into(),
+                name: "Grok 4.7".into(),
+                description: "Frontier vision + tools; default Low effort".into(),
+                supported_efforts: effort_4(),
+            },
+            ModelInfo {
+                id: "grok-4.6".into(),
+                name: "Grok 4.6".into(),
+                description: "".into(),
+                supported_efforts: effort_4(),
+            },
+            ModelInfo {
+                id: "grok-4.5".into(),
+                name: "Grok 4.5".into(),
+                description: "".into(),
+                supported_efforts: effort_3(),
+            },
+            ModelInfo {
+                id: "grok-4.3".into(),
+                name: "Grok 4.3".into(),
+                description: "Only Grok that accepts Off (none) effort".into(),
+                supported_efforts: vec!["none".into(), "low".into(), "medium".into()],
+            },
         ],
         ProviderKind::Kiro => vec![
             ModelInfo { id: "auto".into(), name: "Auto".into(), description: "".into(), supported_efforts: effort_none() },
@@ -407,9 +436,12 @@ async fn discover_account(kind: ProviderKind, live_discover: bool, id: Option<uu
         ProviderKind::Claude => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         ProviderKind::Grok => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
         ProviderKind::OpenCode | ProviderKind::Pi => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into()]),
-        ProviderKind::OpenAiByok | ProviderKind::GeminiByok => (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()]),
+        ProviderKind::OpenAiByok | ProviderKind::XaiByok | ProviderKind::GeminiByok => {
+            (true, vec!["none".into(), "low".into(), "medium".into(), "high".into(), "xhigh".into()])
+        }
         _ => (false, vec![]),
     };
+    // Grok CLI has no vision; xAI / Grok API (XaiByok) does.
     let supports_vision = !matches!(kind, ProviderKind::Grok | ProviderKind::Kiro | ProviderKind::Pi);
 
     let mut models = fallback_models(&kind);

@@ -54,6 +54,10 @@ fn endpoint_fingerprint(kind: &ProviderKind, byok: &ByokConfig) -> u64 {
             byok.openai_base_url.trim().hash(&mut h);
             byok.openai_api_key.trim().hash(&mut h);
         }
+        ProviderKind::XaiByok => {
+            byok.xai_base().hash(&mut h);
+            byok.xai_api_key.trim().hash(&mut h);
+        }
         ProviderKind::AnthropicByok => {
             byok.anthropic_base_url.trim().hash(&mut h);
             byok.anthropic_api_key.trim().hash(&mut h);

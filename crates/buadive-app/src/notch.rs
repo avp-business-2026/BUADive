@@ -26,7 +26,7 @@ mod platform;
 
 #[cfg(unix)]
 pub use platform::attach;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use platform::control;
 pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
@@ -240,6 +240,25 @@ fn toggle_mic(hwnd: Window) {
         } else {
             st.expanded_row = None;
         }
+        st.last_tick = Instant::now();
+        ensure_timer(hwnd, st, true);
+    }
+}
+
+/// Start listening if the mic is off. Used by wake-word launchers (`buadive control listen`).
+fn start_listening_mic(hwnd: Window) {
+    if let Some(st) = state_slot().lock().as_mut() {
+        if st.shared.voice.is_listening() {
+            return;
+        }
+        if !st.shared.voice.ui_state().ready {
+            tracing::warn!("Voice engine not ready; cannot start listening yet");
+            return;
+        }
+        st.shared.voice.start_listening();
+        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+        st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
+        st.shared.open_companion.store(true, Ordering::SeqCst);
         st.last_tick = Instant::now();
         ensure_timer(hwnd, st, true);
     }
