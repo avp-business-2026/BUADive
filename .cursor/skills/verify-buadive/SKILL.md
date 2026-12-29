@@ -73,6 +73,10 @@ Proof standards:
   Flag any pool with p50 &lt; 5 ms as suspicious (legacy first-action often ~0).
 - Pass checks: frontmost process, tool presence/absence, no duplicate destructive,
   noise/correction produce no destructive tools.
+- Never open personal-data apps (Notes, Mail, Messages, Photos, Reminders,
+  Contacts, Calendar, FaceTime, Wallet/Passwords, Keychain). Manifest denylist
+  aborts if any item/setup/restore targets them. Typing requires TextEdit
+  frontmost on the harness `/tmp` scratch doc.
 - Warmup: first 3 items excluded from p50/p95.
 
 ## Cleanup

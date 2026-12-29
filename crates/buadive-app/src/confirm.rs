@@ -68,8 +68,8 @@ pub enum ConfirmOutcome {
 /// `BUADIVE_CONFIRM_POLICY=auto-allow-safe-apps` (env) or a marker file
 /// `verify-confirm-policy` under the BUADive-Computer config dir with the same
 /// value auto-allows Confirm for an allowlist of harness smoke apps
-/// (Calculator, TextEdit, Notes, Preview, Stickies, Music). All other apps still
-/// show the dialog.
+/// (Calculator, TextEdit, Preview, Stickies, Music, Clock, Chess, Dictionary).
+/// Never auto-allows personal-data apps (Notes, Mail, Messages, Photos, …).
 pub fn verify_auto_allow_safe_apps(action: &str, target: &str, detail: &str) -> bool {
     let policy = std::env::var("BUADIVE_CONFIRM_POLICY")
         .ok()
@@ -85,18 +85,33 @@ pub fn verify_auto_allow_safe_apps(action: &str, target: &str, detail: &str) -> 
         return false;
     }
     let blob = format!("{action} {target} {detail}").to_ascii_lowercase();
+    // Hard deny personal-data apps even if somehow listed elsewhere.
+    const DENIED: &[&str] = &[
+        "notes",
+        "mail",
+        "messages",
+        "photos",
+        "reminders",
+        "contacts",
+        "calendar",
+        "facetime",
+        "wallet",
+        "passwords",
+        "keychain",
+    ];
+    if DENIED.iter().any(|a| blob.contains(a)) {
+        return false;
+    }
     const SAFE: &[&str] = &[
         "calculator",
         "textedit",
         "text edit",
-        "notes",
         "preview",
         "stickies",
         "music",
         "clock",
         "weather",
         "maps",
-        "photos",
         "font book",
         "chess",
         "dictionary",

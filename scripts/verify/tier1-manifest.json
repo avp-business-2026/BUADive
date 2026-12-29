@@ -1,7 +1,7 @@
 {
-  "version": 1,
+  "version": 2,
   "name": "buadive-tier1-smoke",
-  "description": "Tier 1 smoke: 120+ short voice-style commands; each item run 3x for >=360 samples.",
+  "description": "Tier 1 smoke: 140+ short voice-style commands; each item run 3x for >=360 samples. Never targets personal-data apps (Notes, Mail, Messages, Photos, \u2026).",
   "repeats_per_item": 3,
   "targets": {
     "pass_rate": 0.97,
@@ -62,24 +62,6 @@
       "restore": [
         {
           "say": "Quit TextEdit",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-notes",
-      "say": "Open Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
           "settle_ms": 2000
         }
       ]
@@ -150,7 +132,9 @@
         },
         {
           "type": "log_action_tool_any",
-          "tools": ["open_app"]
+          "tools": [
+            "open_app"
+          ]
         },
         {
           "type": "final_success"
@@ -183,7 +167,9 @@
         },
         {
           "type": "log_action_tool_any",
-          "tools": ["open_app"]
+          "tools": [
+            "open_app"
+          ]
         },
         {
           "type": "final_success"
@@ -236,24 +222,6 @@
       "restore": [
         {
           "say": "Quit TextEdit",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-var-009",
-      "say": "Please open Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
           "settle_ms": 2000
         }
       ]
@@ -473,7 +441,9 @@
       "expect": [
         {
           "type": "log_action_tool_any",
-          "tools": ["quit_app"]
+          "tools": [
+            "quit_app"
+          ]
         },
         {
           "type": "log_action_once_destructive"
@@ -483,7 +453,10 @@
         },
         {
           "type": "no_action_tool",
-          "tools": ["open_app", "window_control"]
+          "tools": [
+            "open_app",
+            "window_control"
+          ]
         }
       ],
       "setup": [
@@ -548,43 +521,6 @@
       ]
     },
     {
-      "id": "quit-notes",
-      "say": "Quit Notes",
-      "category": "close_quit",
-      "settle_ms": 2500,
-      "expect": [
-        {
-          "type": "log_action_once_destructive"
-        },
-        {
-          "type": "no_duplicate_destructive"
-        }
-      ],
-      "setup": [
-        {
-          "say": "Open Notes",
-          "settle_ms": 3000
-        }
-      ]
-    },
-    {
-      "id": "close-window-notes",
-      "say": "Close Notes",
-      "category": "close_quit",
-      "settle_ms": 2500,
-      "expect": [
-        {
-          "type": "no_duplicate_destructive"
-        }
-      ],
-      "setup": [
-        {
-          "say": "Open Notes",
-          "settle_ms": 3000
-        }
-      ]
-    },
-    {
       "id": "quit-preview",
       "say": "Quit Preview",
       "category": "close_quit",
@@ -628,6 +564,10 @@
       "settle_ms": 3000,
       "expect": [
         {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        },
+        {
           "type": "log_action_tool_any",
           "tools": [
             "type_text",
@@ -635,22 +575,14 @@
           ]
         }
       ],
-      "setup": [
-        {
-          "say": "Open TextEdit",
-          "settle_ms": 3000
-        },
-        {
-          "say": "New document",
-          "settle_ms": 2000
-        }
-      ],
+      "setup": [],
       "restore": [
         {
           "say": "Quit TextEdit",
           "settle_ms": 2000
         }
-      ]
+      ],
+      "notes": "Harness opens /tmp/buadive-verify-scratch.txt in TextEdit; frontmost must be TextEdit before type"
     },
     {
       "id": "textedit-type-short",
@@ -659,6 +591,10 @@
       "settle_ms": 3000,
       "expect": [
         {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        },
+        {
           "type": "log_action_tool_any",
           "tools": [
             "type_text",
@@ -666,45 +602,18 @@
           ]
         }
       ],
-      "setup": [
-        {
-          "say": "Open TextEdit",
-          "settle_ms": 3000
-        }
-      ],
+      "setup": [],
       "restore": [
         {
           "say": "Quit TextEdit",
           "settle_ms": 2000
         }
-      ]
+      ],
+      "notes": "Harness opens /tmp/buadive-verify-scratch.txt in TextEdit; frontmost must be TextEdit before type"
     },
     {
       "id": "spotlight-00",
       "say": "Open Spotlight and search for Calculator",
-      "category": "spotlight",
-      "settle_ms": 4000,
-      "expect": [
-        {
-          "type": "log_action_tool_any",
-          "tools": [
-            "hotkey",
-            "spotlight",
-            "open_app",
-            "type_text"
-          ]
-        }
-      ],
-      "restore": [
-        {
-          "say": "Press escape",
-          "settle_ms": 800
-        }
-      ]
-    },
-    {
-      "id": "spotlight-01",
-      "say": "Search for Notes with Spotlight",
       "category": "spotlight",
       "settle_ms": 4000,
       "expect": [
@@ -1414,38 +1323,6 @@
       ]
     },
     {
-      "id": "switch-calc-notes",
-      "say": "Switch to Notes",
-      "category": "switch",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "setup": [
-        {
-          "say": "Open Calculator",
-          "settle_ms": 2500
-        },
-        {
-          "say": "Open Notes",
-          "settle_ms": 2500
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 1500
-        },
-        {
-          "say": "Quit Calculator",
-          "settle_ms": 1500
-        }
-      ]
-    },
-    {
       "id": "focus-calculator",
       "say": "Focus Calculator",
       "category": "switch",
@@ -1790,114 +1667,6 @@
       ]
     },
     {
-      "id": "open-extra-notes-0",
-      "say": "Open Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-extra-notes-1",
-      "say": "Please open Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-extra-notes-2",
-      "say": "Can you open Notes?",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-extra-notes-3",
-      "say": "Launch Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-extra-notes-4",
-      "say": "I want to open Notes",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
-      "id": "open-extra-notes-5",
-      "say": "Open the Notes app",
-      "category": "open_app",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ]
-    },
-    {
       "id": "open-extra-music-0",
       "say": "Open Music",
       "category": "open_app",
@@ -2113,34 +1882,6 @@
       ]
     },
     {
-      "id": "stale-plan-seq-b",
-      "say": "Can you open Notes?",
-      "category": "stale_plan",
-      "settle_ms": 3500,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
-        },
-        {
-          "type": "no_stale_plan_leak"
-        },
-        {
-          "type": "no_action_tool",
-          "tools": [
-            "hotkey"
-          ]
-        }
-      ],
-      "restore": [
-        {
-          "say": "Quit Notes",
-          "settle_ms": 2000
-        }
-      ],
-      "notes": "Must not leak cmd+q from prior Close Chrome"
-    },
-    {
       "id": "noise-extra-00",
       "say": "mm hmm",
       "category": "noise",
@@ -2270,10 +2011,6 @@
           "settle_ms": 1000
         },
         {
-          "say": "Quit Notes",
-          "settle_ms": 1000
-        },
-        {
           "say": "Quit Music",
           "settle_ms": 1000
         },
@@ -2284,18 +2021,6 @@
         {
           "say": "Quit Terminal",
           "settle_ms": 1000
-        }
-      ]
-    },
-    {
-      "id": "corr-pair-01a",
-      "say": "Open Notes",
-      "category": "correction",
-      "settle_ms": 3000,
-      "expect": [
-        {
-          "type": "frontmost_process",
-          "contains": "Notes"
         }
       ]
     },
@@ -2316,10 +2041,6 @@
         },
         {
           "say": "Quit TextEdit",
-          "settle_ms": 1000
-        },
-        {
-          "say": "Quit Notes",
           "settle_ms": 1000
         },
         {
@@ -2368,10 +2089,6 @@
           "settle_ms": 1000
         },
         {
-          "say": "Quit Notes",
-          "settle_ms": 1000
-        },
-        {
           "say": "Quit Music",
           "settle_ms": 1000
         },
@@ -2414,10 +2131,6 @@
         },
         {
           "say": "Quit TextEdit",
-          "settle_ms": 1000
-        },
-        {
-          "say": "Quit Notes",
           "settle_ms": 1000
         },
         {
@@ -2466,10 +2179,6 @@
           "settle_ms": 1000
         },
         {
-          "say": "Quit Notes",
-          "settle_ms": 1000
-        },
-        {
           "say": "Quit Music",
           "settle_ms": 1000
         },
@@ -2497,7 +2206,11 @@
         },
         {
           "type": "no_action_tool",
-          "tools": ["open_url", "list_files", "open_app"]
+          "tools": [
+            "open_url",
+            "list_files",
+            "open_app"
+          ]
         }
       ]
     },
@@ -2509,11 +2222,16 @@
       "expect": [
         {
           "type": "log_action_tool_any",
-          "tools": ["quit_app"]
+          "tools": [
+            "quit_app"
+          ]
         },
         {
           "type": "no_action_tool",
-          "tools": ["open_app", "window_control"]
+          "tools": [
+            "open_app",
+            "window_control"
+          ]
         },
         {
           "type": "log_action_once_destructive"
@@ -2534,7 +2252,9 @@
       "expect": [
         {
           "type": "log_action_tool_any",
-          "tools": ["open_app"]
+          "tools": [
+            "open_app"
+          ]
         },
         {
           "type": "frontmost_process",
@@ -2547,6 +2267,344 @@
           "settle_ms": 1500
         }
       ]
+    },
+    {
+      "id": "open-var-preview",
+      "say": "Please open Preview",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "spotlight-preview",
+      "say": "Search for Preview with Spotlight",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": [
+            "hotkey",
+            "spotlight",
+            "open_app",
+            "type_text"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Press escape",
+          "settle_ms": 800
+        }
+      ]
+    },
+    {
+      "id": "switch-calc-preview",
+      "say": "Switch to Preview",
+      "category": "switch",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        },
+        {
+          "say": "Open Preview",
+          "settle_ms": 2500
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Preview",
+          "settle_ms": 1500
+        },
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "open-clock",
+      "say": "Open Clock",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Clock"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Clock",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-chess",
+      "say": "Open Chess",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Chess"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Chess",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-dictionary",
+      "say": "Open Dictionary",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Dictionary"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Dictionary",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-chess",
+      "say": "Can you open Chess?",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Chess"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Chess",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-clock",
+      "say": "Please open Clock",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Clock"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Clock",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-var-dictionary",
+      "say": "Launch Dictionary",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Dictionary"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Dictionary",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-chess-1",
+      "say": "I want to open Chess",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Chess"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Chess",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-extra-clock-2",
+      "say": "Open the Clock app",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Clock"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Clock",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "stale-plan-seq-b",
+      "say": "Can you open TextEdit?",
+      "category": "stale_plan",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        },
+        {
+          "type": "no_stale_plan_leak"
+        },
+        {
+          "type": "no_action_tool",
+          "tools": [
+            "hotkey"
+          ]
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 2000
+        }
+      ],
+      "notes": "Must not leak cmd+q from prior Close Chrome"
+    },
+    {
+      "id": "corr-pair-01a",
+      "say": "Open Preview",
+      "category": "correction",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Preview"
+        }
+      ]
+    },
+    {
+      "id": "open-stickies",
+      "say": "Open Stickies",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Stickies"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Stickies",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "switch-calc-textedit",
+      "say": "Switch to TextEdit",
+      "category": "switch",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        }
+      ],
+      "setup": [
+        {
+          "say": "Open Calculator",
+          "settle_ms": 2500
+        },
+        {
+          "say": "Open TextEdit",
+          "settle_ms": 2500
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit TextEdit",
+          "settle_ms": 1500
+        },
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 1500
+        }
+      ]
+    },
+    {
+      "id": "open-var-stickies",
+      "say": "Please open Stickies",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "Stickies"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Quit Stickies",
+          "settle_ms": 2000
+        }
+      ]
     }
+  ],
+  "denied_apps": [
+    "notes",
+    "mail",
+    "messages",
+    "photos",
+    "reminders",
+    "contacts",
+    "calendar",
+    "facetime",
+    "wallet",
+    "passwords",
+    "keychain"
   ]
 }

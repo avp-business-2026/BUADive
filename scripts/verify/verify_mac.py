@@ -37,6 +37,51 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST = Path(__file__).resolve().parent / "tier1-manifest.json"
 
+# Personal-data apps the harness must never drive (user rule / privacy).
+DEFAULT_DENIED_APPS = [
+    "notes",
+    "mail",
+    "messages",
+    "photos",
+    "reminders",
+    "contacts",
+    "calendar",
+    "facetime",
+    "wallet",
+    "passwords",
+    "keychain",
+]
+
+
+def denied_app_in_text(text: str, denied: list[str]) -> str | None:
+    """Return the first denied app token found in text, else None."""
+    low = text.lower()
+    for d in denied:
+        if re.search(rf"(?<![a-z]){re.escape(d)}(?![a-z])", low):
+            return d
+    return None
+
+
+def assert_manifest_denylist(manifest: dict) -> None:
+    """Fail fast if any command/setup/restore/expect targets a denied personal-data app."""
+    denied = list(manifest.get("denied_apps") or DEFAULT_DENIED_APPS)
+    hits: list[str] = []
+    for cmd in manifest.get("commands") or []:
+        parts = [cmd.get("say", "")]
+        for step in (cmd.get("setup") or []) + (cmd.get("restore") or []):
+            parts.append(step.get("say", ""))
+        for exp in cmd.get("expect") or []:
+            parts.append(json.dumps(exp))
+        for part in parts:
+            hit = denied_app_in_text(part, denied)
+            if hit:
+                hits.append(f"{cmd.get('id')}: {hit!r} in {part!r}")
+    if hits:
+        raise SystemExit(
+            "ABORT: manifest targets personal-data app(s) — remove before running:\n  "
+            + "\n  ".join(hits[:20])
+        )
+
 
 def commands_log_path() -> Path:
     override = os.environ.get("BUADIVE_COMMANDS_LOG")
@@ -106,6 +151,33 @@ def block_is_logged_noop(block: LogBlock | None) -> bool:
     if block.actions:
         return False
     return bool(block.discarded) or block.final_status in {"success", "failure"}
+
+
+SCRATCH_TEXTEDIT_PATH = Path("/tmp/buadive-verify-scratch.txt")
+
+
+def ensure_textedit_scratch() -> None:
+    """Create a disposable TextEdit doc under /tmp and bring TextEdit frontmost.
+
+    Typing items must never target Notes or other personal-data apps — only this
+    harness-owned scratch file.
+    """
+    if sys.platform != "darwin":
+        return
+    SCRATCH_TEXTEDIT_PATH.write_text(
+        "BUADive verify scratch — safe to overwrite.\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["open", "-a", "TextEdit", str(SCRATCH_TEXTEDIT_PATH)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        if "textedit" in frontmost_process().lower():
+            return
+        time.sleep(0.05)
 
 
 def frontmost_process() -> str:
@@ -291,6 +363,9 @@ def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, 
     kind = expect["type"]
     if kind == "frontmost_process":
         needle = expect["contains"].lower()
+        # Never treat a personal-data app as a valid frontmost expect.
+        if denied_app_in_text(needle, DEFAULT_DENIED_APPS):
+            return False, f"denied personal-data frontmost expect {needle!r}"
         front = frontmost_process().lower()
         ok = needle in front
         return ok, f"frontmost={front!r} need contains {needle!r}"
@@ -550,7 +625,24 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
         for cmd in manifest["commands"]:
             for rep in range(repeats):
                 item_index += 1
+                denied = list(manifest.get("denied_apps") or DEFAULT_DENIED_APPS)
+
+                def _assert_step_allowed(phase: str, step: dict) -> None:
+                    hit = denied_app_in_text(step.get("say", ""), denied)
+                    if hit:
+                        raise SystemExit(
+                            f"ABORT: {phase} step targets personal-data app {hit!r}: "
+                            f"{step.get('say')!r} (item {cmd.get('id')})"
+                        )
+
+                hit_say = denied_app_in_text(cmd.get("say", ""), denied)
+                if hit_say:
+                    raise SystemExit(
+                        f"ABORT: item say targets personal-data app {hit_say!r}: "
+                        f"{cmd.get('say')!r} (item {cmd.get('id')})"
+                    )
                 for step in cmd.get("setup") or []:
+                    _assert_step_allowed("setup", step)
                     run_say_step(
                         buadive,
                         log_path,
@@ -567,20 +659,39 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     )
                     else ITEM_HARD_TIMEOUT_S
                 )
-                obs_needle = frontmost_expect_needle(cmd)
-                block, timed_out, obs_ms, _submit_t = run_say_step(
-                    buadive,
-                    log_path,
-                    cmd["say"],
-                    int(cmd.get("settle_ms", 2500)),
-                    hard_timeout_s=soft_timeout,
-                    observable_needle=obs_needle,
+                # Typing only into harness TextEdit scratch — refuse if TextEdit is not frontmost.
+                type_precheck_fail: str | None = None
+                is_typing = cmd["category"] == "typing" or cmd["say"].lower().strip().startswith(
+                    ("type ", "write ", "enter ")
                 )
-                failures = []
+                if is_typing:
+                    ensure_textedit_scratch()
+                    front = frontmost_process()
+                    if "textedit" not in front.lower():
+                        type_precheck_fail = (
+                            f"type_requires_textedit: frontmost={front!r} "
+                            f"(expected TextEdit with {SCRATCH_TEXTEDIT_PATH})"
+                        )
+                obs_needle = frontmost_expect_needle(cmd)
+                failures: list[str] = []
+                if type_precheck_fail:
+                    block, timed_out, obs_ms = None, False, None
+                    failures.append(type_precheck_fail)
+                else:
+                    block, timed_out, obs_ms, _submit_t = run_say_step(
+                        buadive,
+                        log_path,
+                        cmd["say"],
+                        int(cmd.get("settle_ms", 2500)),
+                        hard_timeout_s=soft_timeout,
+                        observable_needle=obs_needle,
+                    )
                 # Silent drops must never pass: every submit needs a commands.log block.
                 # Noise/correction may pass only when the block is an explicit logged no-op.
                 allow_logged_noop = cmd["category"] in {"noise", "correction"}
-                if block is None:
+                if type_precheck_fail:
+                    control_resume(buadive)
+                elif block is None:
                     failures.append(
                         "no log block — submit produced no commands.log entry "
                         "(silent drop / agent paused or stalled)"
@@ -649,6 +760,7 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                 complete_ms = action_complete_ms(block)
                 path = path_kind(block)
                 for step in cmd.get("restore") or []:
+                    _assert_step_allowed("restore", step)
                     try:
                         run_say_step(
                             buadive,
@@ -1016,9 +1128,11 @@ def main() -> int:
     )
     args = ap.parse_args()
     manifest = json.loads(args.manifest.read_text())
+    assert_manifest_denylist(manifest)
     if args.limit and args.limit > 0:
         manifest = dict(manifest)
         manifest["commands"] = manifest["commands"][: args.limit]
+        assert_manifest_denylist(manifest)
     buadive = find_buadive()
     log_path = args.log or commands_log_path()
     if args.doctor:

@@ -24,7 +24,9 @@ drive macOS Accessibility / GUI.
 
 From the repo root on the Mac (companion already running; rebuild/restart after
 agent pushes). The harness writes `verify-confirm-policy` so Confirm auto-allows
-only Calculator/TextEdit/Notes/… — never a global Bypass. Per-item hard timeout
+only Calculator/TextEdit/Preview/… — never Notes/Mail/personal-data apps (harness
+`denied_apps` fail-fast), never a global Bypass. Typing uses `/tmp` TextEdit
+scratch only. Per-item hard timeout
 defaults to 20s and still emits an incremental `verify-report.json`.
 
 ```bash

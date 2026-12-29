@@ -19,7 +19,7 @@ through the same `SteerEvent::voice_final` → utterance gate → harness path a
 
 ```bash
 ./scripts/verify-mac.sh --doctor
-buadive control say "Open Notes"
+buadive control say "Open Calculator"
 # or full suite
 ./scripts/verify-mac.sh --limit 5
 ```
