@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "buadive-tier1-fixture",
-  "description": "Tiny manifest for offline parse-only CI against sample-commands.log",
+  "description": "Tiny manifest for offline parse-only CI against sample-commands.txt",
   "repeats_per_item": 3,
   "targets": {
     "pass_rate": 0.5,
