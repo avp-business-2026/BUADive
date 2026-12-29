@@ -217,11 +217,12 @@ impl WarmByokClient {
             "messages": messages,
             "stream": true
         });
-        if xai || is_grok_model(&req.model) {
-            // Grok defaults to high effort when omitted — always send an explicit low-latency value.
+        if (xai || is_grok_model(&req.model)) && grok_accepts_reasoning_effort(&req.model) {
+            // Reasoning Grok models default to high when omitted — send an explicit value.
+            // Non-reasoning ids (e.g. *-non-reasoning) must NOT receive reasoning_effort.
             let effort = grok_reasoning_effort(&req.model, req.effort);
             body["reasoning_effort"] = json!(effort);
-            // Only cap tokens when reasoning is truly off (grok-4.3 "none"). Off→low must not use 512.
+            // Only cap tokens when effort is truly "none". Off→low must not use 512.
             if effort == "none" {
                 body["max_tokens"] = json!(byok_max_output_tokens(&req.prompt));
             }
@@ -667,6 +668,16 @@ fn is_grok_model(model: &str) -> bool {
     model.trim().to_ascii_lowercase().starts_with("grok-")
 }
 
+/// xAI non-reasoning (and similarly named) models reject or ignore `reasoning_effort`.
+fn is_grok_non_reasoning_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.contains("non-reasoning") || m.contains("non_reasoning") || m.contains("noreasoning")
+}
+
+fn grok_accepts_reasoning_effort(model: &str) -> bool {
+    is_grok_model(model) && !is_grok_non_reasoning_model(model)
+}
+
 fn is_xai_endpoint(base: &str) -> bool {
     let b = base.trim().to_ascii_lowercase();
     b.contains("api.x.ai") || b.contains("api.grok.com")
@@ -804,6 +815,10 @@ mod tests {
         assert_eq!(grok_reasoning_effort("grok-4.7", ReasoningEffort::Low), "low");
         assert_eq!(grok_reasoning_effort("grok-4.7", ReasoningEffort::XHigh), "xhigh");
         assert_eq!(grok_reasoning_effort("grok-4.5", ReasoningEffort::XHigh), "high");
+        assert!(is_grok_non_reasoning_model("grok-4.20-0309-non-reasoning"));
+        assert!(!grok_accepts_reasoning_effort("grok-4.20-0309-non-reasoning"));
+        assert!(grok_accepts_reasoning_effort("grok-4.7"));
+        assert!(grok_accepts_reasoning_effort("grok-4.20-0309-reasoning"));
         assert!(is_xai_endpoint(buadive_core::XAI_DEFAULT_BASE_URL));
         assert!(is_xai_endpoint("https://api.grok.com/v1"));
         assert!(!is_xai_endpoint("https://api.openai.com/v1"));
@@ -979,6 +994,45 @@ mod tests {
         assert!(body.contains("\"detail\":\"high\""), "{body}");
         assert!(body.contains("x-grok-conv-id"), "{body}");
         assert!(!body.contains("\"temperature\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn xai_non_reasoning_omits_reasoning_effort() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"done\\\":\\\"fast\\\"}\"}}]}\n\ndata: [DONE]\n\n"
+            .to_string();
+        let (base, srv) = spawn_mock_http(vec![("text/event-stream", sse)]).await;
+        let client = WarmByokClient::new();
+        let cfg = ByokConfig {
+            xai_api_key: "xai-test".into(),
+            xai_base_url: base,
+            ..Default::default()
+        };
+        let r = client
+            .send_turn(
+                &ProviderKind::XaiByok,
+                &cfg,
+                &TurnRequest {
+                    system_prompt: "SYS".into(),
+                    prompt: "Click OK".into(),
+                    images: vec![ChatImage {
+                        mime_type: "image/png".into(),
+                        base64_data: "iVBOR".into(),
+                    }],
+                    model: buadive_core::XAI_DEFAULT_FAST_MODEL.into(),
+                    effort: ReasoningEffort::Low,
+                    codex_fast: false,
+                    new_session: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.raw_text, "{\"done\":\"fast\"}");
+        let reqs = srv.await.unwrap();
+        let body = &reqs[0];
+        assert!(!body.contains("reasoning_effort"), "{body}");
+        assert!(body.contains("\"detail\":\"high\""), "{body}");
+        assert!(body.contains(buadive_core::XAI_DEFAULT_FAST_MODEL), "{body}");
     }
 
     #[tokio::test]

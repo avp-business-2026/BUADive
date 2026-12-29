@@ -191,33 +191,54 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
             ModelInfo { id: "grok-4.7".into(), name: "Grok 4.7".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "grok-4.6".into(), name: "Grok 4.6".into(), description: "".into(), supported_efforts: effort_none() },
         ],
-        ProviderKind::XaiByok => vec![
-            // Low is the latency-sensitive default for agentic desktop control (xAI docs).
-            ModelInfo {
-                id: "grok-4.7".into(),
-                name: "Grok 4.7".into(),
-                description: "Frontier vision + tools; default Low effort".into(),
-                supported_efforts: effort_4(),
-            },
-            ModelInfo {
-                id: "grok-4.6".into(),
-                name: "Grok 4.6".into(),
-                description: "".into(),
-                supported_efforts: effort_4(),
-            },
-            ModelInfo {
-                id: "grok-4.5".into(),
-                name: "Grok 4.5".into(),
-                description: "".into(),
-                supported_efforts: effort_3(),
-            },
-            ModelInfo {
-                id: "grok-4.3".into(),
-                name: "Grok 4.3".into(),
-                description: "Only Grok that accepts Off (none) effort".into(),
-                supported_efforts: vec!["none".into(), "low".into(), "medium".into()],
-            },
-        ],
+        ProviderKind::XaiByok => {
+            // Defaults only — any id from GET /v1/models can be typed in Settings.
+            use buadive_core::{XAI_DEFAULT_FAST_MODEL, XAI_DEFAULT_SMART_MODEL};
+            vec![
+                ModelInfo {
+                    id: XAI_DEFAULT_FAST_MODEL.into(),
+                    name: "Grok 4.20 Fast".into(),
+                    description: "Non-reasoning; fastest desktop default (~0.6s tiny vision)".into(),
+                    supported_efforts: effort_none(),
+                },
+                ModelInfo {
+                    id: XAI_DEFAULT_SMART_MODEL.into(),
+                    name: "Grok 4.7".into(),
+                    description: "Smarter reasoning; use Low effort".into(),
+                    supported_efforts: effort_4(),
+                },
+                ModelInfo {
+                    id: "grok-4.20-0309-reasoning".into(),
+                    name: "Grok 4.20 Reasoning".into(),
+                    description: "".into(),
+                    supported_efforts: effort_4(),
+                },
+                ModelInfo {
+                    id: "grok-4.6".into(),
+                    name: "Grok 4.6".into(),
+                    description: "".into(),
+                    supported_efforts: effort_4(),
+                },
+                ModelInfo {
+                    id: "grok-4.5".into(),
+                    name: "Grok 4.5".into(),
+                    description: "".into(),
+                    supported_efforts: effort_3(),
+                },
+                ModelInfo {
+                    id: "grok-4.3".into(),
+                    name: "Grok 4.3".into(),
+                    description: "Accepts Off (none) effort".into(),
+                    supported_efforts: vec!["none".into(), "low".into(), "medium".into()],
+                },
+                ModelInfo {
+                    id: "grok-4.20-multi-agent-0309".into(),
+                    name: "Grok 4.20 Multi-Agent".into(),
+                    description: "Effort controls agent count".into(),
+                    supported_efforts: effort_4(),
+                },
+            ]
+        }
         ProviderKind::Kiro => vec![
             ModelInfo { id: "auto".into(), name: "Auto".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "claude-haiku-4.5".into(), name: "Claude Haiku 4.5".into(), description: "".into(), supported_efforts: effort_none() },
@@ -946,6 +967,20 @@ mod tests {
     fn install_dirs_includes_antigravity_bin() {
         let Some(home) = buadive_core::paths::home_dir() else { return };
         assert!(install_dirs().contains(&home.join(".gemini/bin")));
+    }
+
+    #[test]
+    fn xai_byok_defaults_start_with_non_reasoning_fast_model() {
+        let models = fallback_models(&ProviderKind::XaiByok);
+        assert_eq!(models[0].id, buadive_core::XAI_DEFAULT_FAST_MODEL);
+        assert!(models[0].supported_efforts.is_empty());
+        assert!(models.iter().any(|m| m.id == buadive_core::XAI_DEFAULT_SMART_MODEL));
+        assert!(
+            models
+                .iter()
+                .find(|m| m.id == buadive_core::XAI_DEFAULT_SMART_MODEL)
+                .is_some_and(|m| m.supported_efforts.contains(&"low".into()))
+        );
     }
 
     #[test]

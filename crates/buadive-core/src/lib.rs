@@ -16,6 +16,7 @@ pub use config::{
     default_excluded_apps, find_moonshine_medium, is_excluded_app, moonshine_medium_installed,
     AppConfig, ByokConfig, Dive4ExperimentsConfig, HotkeyConfig, NotchMode, ProviderKind,
     ReasoningEffort, SpeechModel, VoiceConfig, VoiceFeedbackMode, XAI_DEFAULT_BASE_URL,
+    XAI_DEFAULT_FAST_MODEL, XAI_DEFAULT_SMART_MODEL,
 };
 pub use memory::{MemoryHit, MemoryStore, RecentVisit};
 pub use network::{

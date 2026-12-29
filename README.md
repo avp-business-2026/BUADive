@@ -48,7 +48,7 @@ For an API connection, choose **OpenAI compatible**, **xAI / Grok API**, **Anthr
 
 #### xAI / Grok API (vision)
 
-Distinct from the **Grok (CLI)** subscription provider (no vision). In **Settings → Providers**, pick **xAI Grok**, paste your `XAI_API_KEY`, leave the endpoint at `https://api.x.ai/v1` (or `https://api.grok.com/v1`), choose **Grok 4.7**, and set effort to **Low** for desktop latency. Off maps to Low on Grok 4.5+ (only Grok 4.3 accepts true Off/`none`).
+Distinct from the **Grok (CLI)** subscription provider (no vision). In **Settings → Providers**, pick **xAI Grok**, paste your `XAI_API_KEY`, leave the endpoint at `https://api.x.ai/v1` (or `https://api.grok.com/v1`). The fast default is **Grok 4.20 Fast** (`grok-4.20-0309-non-reasoning`); switch to **Grok 4.7** at **Low** effort when you need more reasoning. Any live model id from the xAI catalog can be typed in.
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 

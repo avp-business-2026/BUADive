@@ -385,7 +385,13 @@ pub async fn run_byok_turn(
                 ],
             });
             if *kind == ProviderKind::XaiByok {
-                body["reasoning_effort"] = json!("low");
+                let m = req.model.to_ascii_lowercase();
+                if !m.contains("non-reasoning")
+                    && !m.contains("non_reasoning")
+                    && !m.contains("noreasoning")
+                {
+                    body["reasoning_effort"] = json!("low");
+                }
             } else {
                 body["temperature"] = json!(0.1);
             }
@@ -525,7 +531,7 @@ pub async fn test_byok_connection(
                     byok.xai_api_key.trim(),
                     byok.xai_base(),
                     "Enter an xAI API key first",
-                    "grok-4.7",
+                    buadive_core::XAI_DEFAULT_FAST_MODEL,
                 )
             } else {
                 let base = if byok.openai_base_url.trim().is_empty() {
@@ -568,7 +574,13 @@ pub async fn test_byok_connection(
                     "messages": [{ "role": "user", "content": "ok" }]
                 });
                 if *kind == ProviderKind::XaiByok {
-                    ping["reasoning_effort"] = json!("low");
+                    let m = ping_model.to_ascii_lowercase();
+                    if !m.contains("non-reasoning")
+                        && !m.contains("non_reasoning")
+                        && !m.contains("noreasoning")
+                    {
+                        ping["reasoning_effort"] = json!("low");
+                    }
                 }
                 let r2 = http
                     .post(format!("{}/chat/completions", base))

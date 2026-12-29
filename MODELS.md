@@ -9,11 +9,11 @@ Use **Settings → Providers → xAI Grok** (not Grok CLI). Config:
 | Setting | Value |
 | --- | --- |
 | Endpoint | `https://api.x.ai/v1` (or `https://api.grok.com/v1`) |
-| Model | `grok-4.7` |
-| Effort | **Low** (default for latency-sensitive agent loops; Off maps to Low on 4.5+) |
+| Fast default | `grok-4.20-0309-non-reasoning` (no `reasoning_effort` sent) |
+| Smarter option | `grok-4.7` at **Low** effort |
 | Key | `XAI_API_KEY` from the Grok console |
 
-BUA Dive always sends an explicit `reasoning_effort` for Grok (xAI defaults to **high** when omitted), uses image `detail: high` for screenshots, and sets `x-grok-conv-id` for prompt-cache sticky routing. Streaming actions are enabled for this provider.
+Any model id from `GET /v1/models` can be typed in Settings — the picker list is defaults only. Live latency (tiny vision prompt): non-reasoning ~0.6s, grok-4.7 low ~1.0s. For reasoning models BUA Dive sends an explicit `reasoning_effort` (xAI defaults to **high** when omitted); non-reasoning ids never get that field. Screenshots use `detail: high` and requests set `x-grok-conv-id` for prompt-cache sticky routing.
 
 ---
 

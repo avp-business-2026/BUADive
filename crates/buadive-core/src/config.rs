@@ -609,6 +609,10 @@ pub struct ByokConfig {
 
 /// Default OpenAI-compatible base URL for the xAI / Grok API.
 pub const XAI_DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
+/// Fast default for desktop control (no reasoning tokens). Override in Settings with any live model id.
+pub const XAI_DEFAULT_FAST_MODEL: &str = "grok-4.20-0309-non-reasoning";
+/// Higher-quality reasoning default when the fast model is not enough.
+pub const XAI_DEFAULT_SMART_MODEL: &str = "grok-4.7";
 
 impl ByokConfig {
     /// Resolved xAI endpoint (trimmed, no trailing slash).
@@ -1022,6 +1026,9 @@ impl AppConfig {
             "grok-4.6" => "Grok 4.6".to_string(),
             "grok-4.5" => "Grok 4.5".to_string(),
             "grok-4.3" => "Grok 4.3".to_string(),
+            "grok-4.20-0309-non-reasoning" => "Grok 4.20 Fast".to_string(),
+            "grok-4.20-0309-reasoning" => "Grok 4.20 Reasoning".to_string(),
+            "grok-4.20-multi-agent-0309" => "Grok 4.20 Multi-Agent".to_string(),
             other => other
                 .replace("gemini-4-", "")
                 .replace("gemini-", "")
