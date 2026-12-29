@@ -17,6 +17,7 @@ For actions, start immediately with "steps" in execution order so safe steps str
 TOOLS (use exact schema):
 - open_url {url,new_tab?,incognito?} (fast paths: YouTube search/channel, Google search, docs.new, github.com/owner/repo)
 - switch_tab {target,fallback_url?,fallback_app?} (ALWAYS use for "go back to <site/app>" / returning to open TABS or OPEN windows; NEVER use alt+left for named targets)
+- open_app|launch {app|bundle_id,args?} | spotlight {query?} | space_left|space_right {} | paste {text?} | confirm {} | wait {ms?}
 - open_app {app,args?} | list_apps {query?} | open_path {path} | list_files {path,query?,sort?} | read_file {path}
 - list_windows {} | window_control {action:"focus|minimize|maximize|restore|close",title}
 - click {id?,name?,x?,y?,double?,right?,number?} | type_text {text,id?,clear?,press_enter?} | toggle {id?,name?} | select {id?,name?} | expand {id?,expand?}
@@ -323,7 +324,8 @@ const SYSTEM_ON_MAC: &[(&str, &str)] = &[
 ];
 
 const MAC_RULES: &str = r#"
-- MACOS RULES: Use Mac shortcuts (cmd+c, cmd+v, cmd+tab, cmd+w, cmd+q, cmd+space). `ctrl` and `option` are separate keys. `menu` nodes at the end of the DOM are the app's menu bar: click one to open it, then click the item. There is no MS Paint, so draw in Excalidraw unless the user names another app. Minimized windows are not listed: `open_app` brings them back. Blender keeps the ctrl and alt shortcuts described above (alt is the option key)."#;
+- MACOS RULES: Use Mac shortcuts (cmd+c, cmd+v, cmd+tab, cmd+w, cmd+q, cmd+space). `ctrl` and `option` are separate keys. `menu` nodes at the end of the DOM are the app's menu bar: click one to open it, then click the item. There is no MS Paint, so draw in Excalidraw unless the user names another app. Minimized windows are not listed: `open_app` brings them back. Blender keeps the ctrl and alt shortcuts described above (alt is the option key).
+- NEVER open System Settings, System Preferences, or `x-apple.systempreferences…` / Privacy_Accessibility / Privacy_ScreenCapture URLs unless the user explicitly asked to open Settings/Preferences. Accessibility is already granted when you can see the UIA DOM — do not "fix permissions" by opening Privacy panes. On tool errors, retry the original goal or report the blocker; never open Settings as recovery."#;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {

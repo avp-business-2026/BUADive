@@ -100,6 +100,31 @@ pub(crate) fn tool_cue(tool: &str) -> ToolCue {
     }
 }
 
+#[cfg(test)]
+mod skydive_verb_tests {
+    use super::expand_skydive_verb;
+    use serde_json::json;
+
+    #[test]
+    fn launch_maps_to_open_app() {
+        let (tool, args) = expand_skydive_verb("launch", &json!({"bundle_id": "com.apple.Music"}));
+        assert_eq!(tool, "open_app");
+        assert_eq!(args["app"], "com.apple.Music");
+    }
+
+    #[test]
+    fn space_and_paste_and_confirm_map() {
+        let (t, a) = expand_skydive_verb("space_left", &json!({}));
+        assert_eq!(t, "hotkey");
+        assert!(a["keys"].as_str().unwrap().contains("left"));
+        let (t, a) = expand_skydive_verb("paste", &json!({}));
+        assert_eq!(t, "hotkey");
+        assert!(a["keys"].as_str().unwrap().contains("v"));
+        let (t, _) = expand_skydive_verb("confirm", &json!({}));
+        assert_eq!(t, "hotkey");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_cursor_only_tracks_spatial_actions() {
@@ -120,10 +145,12 @@ fn linux_cursor_only_tracks_spatial_actions() {
     }
 }
 
+pub(crate) use crate::skydive_verbs::expand_skydive_verb;
+
 /// Short verbs for the notch and overlay. Never expose clipboard or typed content here.
 pub(crate) fn action_label(tool: &str) -> &'static str {
     match tool {
-        "open_app" => "Opening app",
+        "open_app" | "launch" => "Opening app",
         "open_url" => "Opening link",
         "switch_tab" => "Switching tab",
         "open_path" => "Opening file or folder",
@@ -138,7 +165,9 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "toggle" => "Toggling",
         "select" => "Selecting",
         "expand" => "Updating menu",
-        "hotkey" | "press" | "press_key" | "keypress" | "key" => "Sending shortcut",
+        "hotkey" | "press" | "press_key" | "keypress" | "key" | "spotlight" | "space_left"
+        | "space_right" | "confirm" => "Sending shortcut",
+        "paste" => "Pasting",
         "scroll" => "Scrolling",
         "drag" => "Dragging",
         "drag_drop" => "Dragging and dropping",
@@ -252,6 +281,9 @@ impl ToolExecutor {
         observe_after: bool, cancel_hub: Option<SteeringHub>,
         #[cfg(target_os = "linux")] frame_follows_keys: bool,
     ) -> Result<ExecutedAction> {
+        let (tool_owned, args_owned) = expand_skydive_verb(tool, args);
+        let tool = tool_owned.as_str();
+        let args = &args_owned;
         #[cfg(not(target_os = "linux"))]
         let frame_follows_keys = false;
         // Preserve the established UIA / AX pointer policies on Windows and macOS.
@@ -299,7 +331,7 @@ impl ToolExecutor {
         let mut dom_watch_hit = false;
         let mut scroll_panel_rect: Option<buadive_uia::Rect> = None;
         let mut scroll_point: Option<(i32, i32)> = None;
-        let summary: String;
+        let mut summary: String;
         let mut output: String;
         // Subscribe BEFORE dispatch so event-driven DOM waits wake immediately on real WinEvents!
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
@@ -413,6 +445,11 @@ impl ToolExecutor {
                 if url.is_empty() {
                     return Err(anyhow!("open_url requires non-empty 'url'"));
                 }
+                if let Some(hit) = buadive_core::block_personal_in_verify(url) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data target '{hit}' (refused open_url)"
+                    ));
+                }
                 let incognito = args
                     .get("incognito")
                     .or_else(|| args.get("private"))
@@ -523,13 +560,39 @@ impl ToolExecutor {
                                 || w.process_name.to_ascii_lowercase().contains(&target_low))
                     });
                     if let Some(win) = matched_win {
-                        manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
-                        self.memory
-                            .record_visit(None, &win.title, &win.title, &win.process_name);
-                        summary = format!("Focused {}", short_label(&win.title, 22));
-                        output = format!("Focused already-open window \"{}\"", win.title);
-                        need_dom_refresh = true;
-                        settle_ms = 45;
+                        match manage_window_hwnd(win.hwnd, WindowAction::Focus) {
+                            Ok(()) => {
+                                self.memory.record_visit(
+                                    None,
+                                    &win.title,
+                                    &win.title,
+                                    &win.process_name,
+                                );
+                                summary = format!("Focused {}", short_label(&win.title, 22));
+                                output = format!("Focused already-open window \"{}\"", win.title);
+                                need_dom_refresh = true;
+                                settle_ms = 45;
+                            }
+                            Err(err)
+                                if fallback_app.is_some()
+                                    && crate::utterance_gate::looks_like_accessibility_error(
+                                        &err.to_string(),
+                                    ) =>
+                            {
+                                // AX focus failed — activate via open -a / launch instead of aborting.
+                                let app = fallback_app.expect("checked is_some");
+                                summary = format!("Opening {}", short_label(app, 22));
+                                output = format!(
+                                    "AX focus failed for '{}'; {}; {}",
+                                    raw_target,
+                                    err,
+                                    self.apps.launch_app(app, None)?
+                                );
+                                need_dom_refresh = true;
+                                settle_ms = 85;
+                            }
+                            Err(err) => return Err(err),
+                        }
                     } else if let Some(url) = fallback_url {
                         #[cfg(target_os = "linux")]
                         { opened_fallback = true; }
@@ -597,11 +660,48 @@ impl ToolExecutor {
                 }
             }
 
+            "quit_app" => {
+                let app = args
+                    .get("app")
+                    .or_else(|| args.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if app.is_empty() {
+                    return Err(anyhow!("quit_app requires 'app'"));
+                }
+                if let Some(hit) = buadive_core::block_personal_in_verify(app) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data app '{hit}' (refused quit_app {app})"
+                    ));
+                }
+                if is_self_target_query(&app.to_ascii_lowercase()) {
+                    return Err(anyhow!(
+                        "Refusing to quit BUA Dive itself — use Stop / Esc twice"
+                    ));
+                }
+                summary = format!("Quitting {}", short_label(app, 22));
+                output = self.apps.quit_app(app)?;
+                need_dom_refresh = true;
+                settle_ms = 80;
+            }
+
             "open_app" => {
                 let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+                // Model sometimes invents quit as open_app args=["-q"] — never treat that as launch.
+                if open_app_args_look_like_quit(args) {
+                    return Err(anyhow!(
+                        "open_app refuses quit-like args; use quit_app for Quit/Exit requests"
+                    ));
+                }
                 let extra_args = args.get("args").and_then(|v| v.as_str());
                 if app.is_empty() {
                     return Err(anyhow!("open_app requires 'app'"));
+                }
+                if let Some(hit) = buadive_core::block_personal_in_verify(app) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data app '{hit}' (refused open_app {app})"
+                    ));
                 }
                 let app_low = app.to_ascii_lowercase();
                 if is_self_target_query(&app_low) {
@@ -612,17 +712,33 @@ impl ToolExecutor {
                 let reuse_existing = extra_args.is_none() && is_reuse_window_app(&app_low);
                 let existing_win = if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
-                        wins.into_iter().find(|w| {
+                        // Prefer process_name match — Chrome tab titles rarely contain "Google Chrome".
+                        let by_proc = wins.iter().find(|w| {
                             !w.title.is_empty()
-                                && (w.title.to_ascii_lowercase().contains(&app_low)
-                                    || w.process_name.to_ascii_lowercase().contains(&app_low))
-                        })
+                                && process_matches_open_app(&w.process_name, &app_low)
+                        });
+                        by_proc
+                            .or_else(|| {
+                                wins.iter().find(|w| {
+                                    !w.title.is_empty()
+                                        && w.title.to_ascii_lowercase().contains(&app_low)
+                                })
+                            })
+                            .cloned()
                     })
                 } else {
                     None
                 };
                 if let Some(existing) = existing_win {
                     let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
+                    // macOS reuse can leave Finder frontmost if AXRaise alone loses the race —
+                    // re-activate via launch_app (open -a) which focuses without spawning a new window.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = self.apps.launch_app(app, None);
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
+                    }
                     summary = format!("Focused {}", short_label(&existing.title, 22));
                     output = format!(
                         "Focused already-open '{}' ({})",
@@ -632,7 +748,7 @@ impl ToolExecutor {
                     summary = format!("Opening {}", short_label(app, 22));
                     output = self.apps.launch_app(app, extra_args)?;
                     if observe_after {
-                        let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 1500 };
+                        let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 2500 };
                         let settle_after_ms = if is_slow_launch_app(&app_low) { 500 } else { 260 };
                         let deadline = Instant::now() + Duration::from_millis(wait_budget_ms);
                         while Instant::now() < deadline {
@@ -643,8 +759,8 @@ impl ToolExecutor {
                             if let Ok(wins) = self.uia.list_windows().await {
                                 if let Some(launched) = wins.into_iter().find(|w| {
                                     !w.title.is_empty()
-                                        && (w.title.to_ascii_lowercase().contains(&app_low)
-                                            || w.process_name.to_ascii_lowercase().contains(&app_low))
+                                        && (process_matches_open_app(&w.process_name, &app_low)
+                                            || w.title.to_ascii_lowercase().contains(&app_low))
                                 }) {
                                     let _ = manage_window_hwnd(launched.hwnd, WindowAction::Focus);
                                     tokio::time::sleep(Duration::from_millis(settle_after_ms)).await;
@@ -1254,12 +1370,36 @@ impl ToolExecutor {
                 if window != 0 && !frame_follows_keys {
                     let _ = focus_window_by_hwnd(window);
                 }
+                buadive_cursor::mark_synthetic_activity(Duration::from_millis(220));
                 if let Some((hx, hy)) = hover_xy.filter(|_| !linux_independent) {
                     let _scope = BatchCursorScope::enter();
                     let _ = hover_point(window, hx, hy);
                     send_hotkey(keys)?;
                 } else {
                     send_hotkey(keys)?;
+                }
+                // Spotlight / launcher: type the query then Enter.
+                let then_type = args
+                    .get("then_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !then_type.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    buadive_cursor::mark_synthetic_activity(Duration::from_millis(400));
+                    type_unicode_text(then_type)?;
+                    if args
+                        .get("then_enter")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+                    {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        send_hotkey("enter")?;
+                    }
+                    summary = format!("Spotlight: {then_type}");
+                    output = format!("Opened Spotlight/launcher and ran '{then_type}'");
+                } else {
+                    output = format!("Sent hotkey '{}'", keys);
                 }
                 if last_snap.is_some_and(is_3d_viewport_app) {
                     let kl = keys.trim().to_ascii_lowercase();
@@ -1272,7 +1412,6 @@ impl ToolExecutor {
                         tokio::time::sleep(Duration::from_millis(extra_ms)).await;
                     }
                 }
-                output = format!("Sent hotkey '{}'", keys);
                 need_dom_refresh = true;
                 // Preserve the key-down/up interval and the final accessibility
                 // refresh. The requested frame replaces the additional CV poll.
@@ -2776,18 +2915,67 @@ fn channel_loading(snap: &UiSnapshot) -> bool {
 }
 
 fn is_reuse_window_app(app_low: &str) -> bool {
+    // Exact or contained token so "google chrome" / "mozilla firefox" reuse an open window
+    // instead of shelling `open -a` again (which can spawn another Chrome window).
     [
         "blender", "spotify", "discord", "slack", "obsidian", "notion", "figma", "dia", "chrome",
-        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs",
+        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs", "safari", "music",
+        "calculator", "textedit", "preview", "clock", "chess", "dictionary", "stickies",
     ]
     .iter()
-    .any(|k| app_low == *k)
+    .any(|k| {
+        app_low == *k
+            || app_low
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == *k)
+    })
+}
+
+/// Match open_app target against a window's process_name (tokens, not title contains).
+fn process_matches_open_app(process_name: &str, app_low: &str) -> bool {
+    let proc = process_name.to_ascii_lowercase();
+    if proc.is_empty() {
+        return false;
+    }
+    if proc == app_low || proc.contains(app_low) || app_low.contains(proc.trim_end_matches(".exe")) {
+        return true;
+    }
+    let app_tokens: Vec<&str> = app_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3)
+        .collect();
+    let proc_tokens: Vec<&str> = proc
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    // "google chrome" ↔ process "Google Chrome" / "chrome"
+    app_tokens.iter().any(|t| proc_tokens.iter().any(|p| p == t))
 }
 
 fn is_slow_launch_app(app_low: &str) -> bool {
     ["blender", "capcut", "gimp", "krita", "photoshop", "obs", "unity", "unreal"]
         .iter()
         .any(|k| app_low.contains(k))
+}
+
+fn open_app_args_look_like_quit(args: &Value) -> bool {
+    let looks_quit = |s: &str| {
+        let t = s.trim().to_ascii_lowercase();
+        matches!(
+            t.as_str(),
+            "-q" | "--quit" | "/quit" | "-quit" | "quit" | "--exit" | "-exit"
+        ) || t.split_whitespace().any(|p| {
+            matches!(
+                p,
+                "-q" | "--quit" | "/quit" | "-quit" | "--exit" | "-exit"
+            )
+        })
+    };
+    match args.get("args") {
+        Some(Value::String(s)) => looks_quit(s),
+        Some(Value::Array(items)) => items.iter().any(|v| v.as_str().is_some_and(looks_quit)),
+        _ => false,
+    }
 }
 
 fn is_self_target_query(q: &str) -> bool {
@@ -4146,6 +4334,16 @@ mod tests {
         assert_eq!(action_caption("type_text", &args), "Typing");
         assert_eq!(action_caption("clipboard_write", &args), "Pasting");
         assert_eq!(action_caption("scroll", &args), "Scrolling down");
+    }
+
+    #[test]
+    fn reuse_window_matches_google_chrome_and_safari() {
+        assert!(is_reuse_window_app("chrome"));
+        assert!(is_reuse_window_app("google chrome"));
+        assert!(is_reuse_window_app("mozilla firefox"));
+        assert!(is_reuse_window_app("safari"));
+        assert!(!is_reuse_window_app("calculator"));
+        assert!(!is_reuse_window_app("chromatography"));
     }
 
     use super::*;

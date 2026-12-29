@@ -41,23 +41,32 @@ use std::time::Duration;
     about = "BUA Dive: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
+    /// Start listening after the companion opens (wake-word launchers). Also: `buadive control listen`.
+    #[arg(long, global = true)]
+    listen: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Control the running companion from a Linux desktop shortcut
-    #[cfg(target_os = "linux")]
+    /// Control the running companion (Linux / macOS). Wake-word scripts use `listen`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Control {
-        #[arg(value_parser = ["toggle-mic", "lens", "stop"])]
+        /// Action: toggle-mic | listen | lens | stop | bench | doctor | say
         action: String,
+        /// For `say`, the spoken-style transcript (joined). Other actions ignore this.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
     },
     /// Launch Dynamic Notch + Full Companion Observability App (default)
     Gui {
         /// Start silently in the system tray with Dynamic Notch active (used for login startup)
         #[arg(long)]
         background: bool,
+        /// Start listening for voice after the companion opens (wake-word launchers)
+        #[arg(long)]
+        listen: bool,
     },
     /// Run a live desktop task and print the full observability trace + timings
     Run {
@@ -222,6 +231,7 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+    let listen_flag = cli.listen;
     #[cfg(windows)]
     if cli.command.is_none() {
         let path = std::env::current_exe()?;
@@ -244,10 +254,57 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
 
-    match cli.command.unwrap_or(Commands::Gui { background: false }) {
-        #[cfg(target_os = "linux")]
-        Commands::Control { action } => notch::control(&action),
-        Commands::Gui { background } => run_gui(rt, background),
+    match cli.command.unwrap_or(Commands::Gui {
+        background: false,
+        listen: false,
+    }) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Commands::Control { action, rest } => match action.as_str() {
+            "say" => {
+                let text = rest.join(" ");
+                notch::control_say(&text)
+            }
+            "bench" => {
+                let report = buadive_agent::stale_screen::bench_check_stale(50_000);
+                println!("{}", report.format_lines());
+                println!(
+                    "target: speech-final→first-action p50 <1000 ms on xAI grok-4.20-non-reasoning (warm HTTP/2 + ring + AX skip)"
+                );
+                let _ = notch::control("bench");
+                Ok(())
+            }
+            "doctor" => {
+                let report = notch::control_doctor()?;
+                println!("{report}");
+                // Exit 2 when the companion process itself is not AX-trusted.
+                if report.contains("\"ax_trusted\": false")
+                    && report.contains("\"app\":")
+                {
+                    // Parse roughly: app.ax_trusted false is the hard fail for verify.
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&report) {
+                        let app_ok = v
+                            .pointer("/app/ax_trusted")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false);
+                        if !app_ok {
+                            eprintln!(
+                                "ABORT: BUA Dive.app process is not Accessibility-trusted. \
+Enable BUA Dive.app in System Settings > Privacy & Security > Accessibility, then restart the companion."
+                            );
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            "toggle-mic" | "listen" | "lens" | "stop" | "resume" | "new-session" => {
+                notch::control(&action)
+            }
+            other => anyhow::bail!(
+                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|new-session|bench|doctor|say)"
+            ),
+        },
+        Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),
         Commands::Run {
             goal,
             provider,
@@ -417,8 +474,22 @@ fn run_desktop_task(
     rt.block_on(waiter)??
 }
 
-fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()> {
-    let Some(instance) = instance::claim(&AppConfig::config_path()).map(Arc::new) else {
+fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listening: bool) -> Result<()> {
+    let config_path = AppConfig::config_path();
+    let Some(instance) = (if start_listening {
+        instance::claim_with(&config_path, true)
+    } else {
+        instance::claim(&config_path)
+    })
+    .map(Arc::new) else {
+        // Another copy is already running; claim_with asked it to open (and listen if requested).
+        // Also poke the control socket when available so wake-word scripts work without a relaunch.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if start_listening {
+            if let Err(e) = notch::control("listen") {
+                tracing::debug!("Control listen after relaunch: {e:#}");
+            }
+        }
         return Ok(());
     };
     updates::cleanup_stale();
@@ -460,6 +531,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         .with_confirm_handler(move |action, target, detail| {
             // Respect live config toggle even if flipped mid-run via "Bypass all"
             if !confirm_cfg.read().confirm_dialog_enabled {
+                return true;
+            }
+            // Verification harness: auto-allow only for safe smoke apps (never global bypass).
+            if confirm::verify_auto_allow_safe_apps(action, target, detail) {
                 return true;
             }
             match confirm::request_human_confirmation_live(
@@ -611,11 +686,44 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                     continue;
                 }
             }
-            if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let config = settings.read().clone();
+            // End-of-utterance by default: ignore noise and hold mid-sentence partials unless
+            // Real-time mode allows an unambiguous open_app/open_url fast-path.
+            // Harness / UI may request a clean session between items so prior context
+            // ("Uh, open another") cannot poison the next goal ("Open Calculator").
+            if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst)
+                || buadive_core::take_new_session_request()
+            {
                 active_session = None;
             }
+            if !buadive_agent::utterance_gate::should_start_run_for_intent(&ev, config.realtime_mode) {
+                // Always leave a commands.log block for finals the gate ignores so the Mac
+                // verify harness can assert an explicit no-op (never a silent drop).
+                if ev.is_final {
+                    let kind = if buadive_agent::utterance_gate::is_noise_utterance(&ev.text) {
+                        "noise"
+                    } else if buadive_agent::utterance_gate::is_correction_prefix(&ev.text)
+                        && !buadive_agent::utterance_gate::correction_has_replacement_goal(&ev.text)
+                    {
+                        "correction"
+                    } else if buadive_agent::utterance_gate::is_incomplete_open_fragment(&ev.text) {
+                        "incomplete"
+                    } else {
+                        "non-imperative"
+                    };
+                    buadive_core::command_log::log_ignored_utterance(
+                        &ev.text,
+                        kind,
+                        &format!("ignored ({kind})"),
+                    );
+                    // Incomplete fragments must not carry a referent into the next item.
+                    if kind == "incomplete" {
+                        active_session = None;
+                    }
+                }
+                continue;
+            }
             notch::wake();
-            let config = settings.read().clone();
             match runner.run_with_events(ev, config, None, active_session.as_ref(), &mut events).await {
                 Ok(outcome) => {
                     active_session = Some(outcome);
@@ -638,6 +746,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         config: Arc::clone(&cfg),
         open_companion: Arc::clone(&open_companion),
         quit: Arc::clone(&quit),
+        runtime: rt.handle().clone(),
     });
     app_control::spawn(&rt, &hub, voice.clone(), Arc::clone(&cfg), Arc::clone(&open_companion));
     notch::spawn_dynamic_notch(notch_shared)?;
@@ -654,6 +763,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         instance: Arc::clone(&instance),
         new_session_signal,
         start_in_background,
+        start_listening_on_open: start_listening,
     });
 
     companion::run_rune_companion(deps);

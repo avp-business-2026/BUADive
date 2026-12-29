@@ -65,6 +65,7 @@ fn stable_prefix_reaches_gate_before_final_and_cannot_replay() {
                 args: &args,
                 bound_window: None,
                 current_window: None,
+                goal_id: 0,
                 consequential_authorized: false,
             })
         };
@@ -617,6 +618,7 @@ fn d45_streaming_dispatches_safe_bound_actions_before_eof_holds_risky_ones_and_n
             args: &a1.step.args,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         }),
         GateVerdict::Allow

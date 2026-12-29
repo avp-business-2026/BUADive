@@ -370,20 +370,35 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
 
 /// True when `step` can open, close, or switch the foreground window.
 pub fn step_can_change_window(step: &PlannedStep) -> bool {
-    match step.tool.as_str() {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(&step.tool, &step.args);
+    match tool.as_str() {
         "open_app" | "open_url" | "open_path" | "focus_window" | "window_control"
         | "switch_tab" => true,
         "hotkey" | "press" | "key" => {
-            let keys = step
-                .args
+            let keys = args
                 .get("keys")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .to_ascii_lowercase();
+                .to_ascii_lowercase()
+                .replace(' ', "");
+            let keys = keys.replace("command", "cmd").replace("control", "ctrl");
             matches!(
                 keys.as_str(),
-                "alt+tab" | "alt+f4" | "win" | "cmd+tab" | "ctrl+w" | "ctrl+t" | "cmd+w" | "cmd+t"
-            )
+                "alt+tab"
+                    | "alt+f4"
+                    | "win"
+                    | "cmd+tab"
+                    | "ctrl+w"
+                    | "ctrl+t"
+                    | "cmd+w"
+                    | "cmd+t"
+                    | "cmd+space"
+                    | "win+s"
+                    | "ctrl+left"
+                    | "ctrl+right"
+                    | "ctrl+alt+left"
+                    | "ctrl+alt+right"
+            ) || args.get("spotlight") == Some(&serde_json::json!(true))
         }
         _ => false,
     }
@@ -693,6 +708,27 @@ mod tests {
         guard.on_fresh_observation(200);
         assert_eq!(guard.pinned_hwnd(), 200);
         assert!(!guard.should_hold_stream_step(&click));
+    }
+
+    #[test]
+    fn launch_and_space_left_count_as_window_change() {
+        let launch = PlannedStep {
+            tool: "launch".into(),
+            args: json!({"app": "Calculator"}),
+        };
+        let space = PlannedStep {
+            tool: "space_left".into(),
+            args: json!({}),
+        };
+        assert!(step_can_change_window(&launch));
+        assert!(step_can_change_window(&space));
+        let mut guard = WindowPinnedStreamGuard::new(1);
+        let click = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e1"}),
+        };
+        guard.note_dispatched(&launch);
+        assert!(guard.should_hold_stream_step(&click));
     }
 
     #[test]

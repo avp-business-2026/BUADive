@@ -11,6 +11,7 @@ use std::{
 pub struct Instance {
     lock: Mutex<Option<File>>,
     request: PathBuf,
+    listen_request: PathBuf,
 }
 
 fn beside(config: &Path, suffix: &str) -> PathBuf {
@@ -20,8 +21,14 @@ fn beside(config: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Returns `None` after asking the copy that already runs to show its window.
+/// Pass `listen` to also ask that copy to start the microphone.
 pub fn claim(config: &Path) -> Option<Instance> {
+    claim_with(config, false)
+}
+
+pub fn claim_with(config: &Path, listen: bool) -> Option<Instance> {
     let request = beside(config, ".open");
+    let listen_request = beside(config, ".listen");
     let file = config
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -29,11 +36,17 @@ pub fn claim(config: &Path) -> Option<Instance> {
     let lock = match file.map(|file| (file.try_lock(), file)) {
         Ok((Ok(()), file)) => {
             let _ = std::fs::remove_file(&request);
+            let _ = std::fs::remove_file(&listen_request);
             Some(file)
         }
         Ok((Err(TryLockError::WouldBlock), _)) => {
             if let Err(e) = File::create(&request) {
                 tracing::warn!("Could not reach the running copy: {e}");
+            }
+            if listen {
+                if let Err(e) = File::create(&listen_request) {
+                    tracing::warn!("Could not ask the running copy to listen: {e}");
+                }
             }
             return None;
         }
@@ -43,13 +56,22 @@ pub fn claim(config: &Path) -> Option<Instance> {
             None
         }
     };
-    Some(Instance { lock: Mutex::new(lock), request })
+    Some(Instance {
+        lock: Mutex::new(lock),
+        request,
+        listen_request,
+    })
 }
 
 impl Instance {
     /// Whether another launch asked for the window since the last call.
     pub fn open_requested(&self) -> bool {
         self.lock.lock().is_some() && std::fs::remove_file(&self.request).is_ok()
+    }
+
+    /// Whether another launch (or wake-word) asked to start listening since the last call.
+    pub fn listen_requested(&self) -> bool {
+        self.lock.lock().is_some() && std::fs::remove_file(&self.listen_request).is_ok()
     }
 
     /// Lets the next launch start normally. Call before restarting for an update.

@@ -22,18 +22,19 @@ pub(crate) fn approval_label(
     snap: Option<&UiSnapshot>,
     number: Option<&SomCandidate>,
 ) -> Option<String> {
-    match tool {
+    let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
+    match tool.as_str() {
         // An expired badge is an error in the executor, so there is nothing to approve.
         "click_number" => number.and_then(|c| risk(&c.role, &[&c.name], false)),
         // The last three fall back to a plain click when the control lacks the pattern.
-        "click" | "select" | "toggle" | "expand" => click_label(args, snap, number),
+        "click" | "select" | "toggle" | "expand" => click_label(&args, snap, number),
         "type_text" => {
             // A line break is typed as Enter.
             let enters = args["press_enter"] == true || args["text"].as_str().is_some_and(|t| t.contains('\n'));
-            enters.then(|| message_field(args, snap)).flatten()
+            enters.then(|| message_field(&args, snap)).flatten()
         }
         "hotkey" | "press" | "press_key" | "keypress" | "key" | "hold_key" => {
-            let keys = extract_hotkey_string(args).to_ascii_lowercase();
+            let keys = extract_hotkey_string(&args).to_ascii_lowercase();
             let mut parts: Vec<&str> = keys.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
             let main = parts.pop()?;
             let held = |names: &[&str]| parts.iter().any(|p| names.contains(p));
@@ -41,14 +42,44 @@ pub(crate) fn approval_label(
             let alt = held(&["alt", "option", "opt"]);
             match main {
                 "enter" | "return" if cmd || held(&["ctrl", "control"]) => Some(keys.clone()),
-                "enter" | "return" if parts.is_empty() => message_field(args, snap).or_else(|| focused_button(snap)),
+                "enter" | "return" if parts.is_empty() => {
+                    message_field(&args, snap).or_else(|| focused_button(snap))
+                }
                 "space" if parts.is_empty() => focused_button(snap),
                 "delete" | "del" if held(&["shift"]) => Some(keys.clone()),
                 // On a Mac both names mean the same key.
                 "delete" | "del" | "backspace" | "bksp" if cmd && alt => Some(keys.clone()),
+                // Quit app / close-all tabs always need approval when confirm dialogs are on.
+                "q" if cmd => Some(keys.clone()),
+                "f4" if alt => Some(keys.clone()),
+                "w" if cmd && held(&["shift"]) => Some(keys.clone()),
+                "w" if held(&["ctrl", "control"]) && held(&["shift"]) => Some(keys.clone()),
                 _ => None,
             }
         }
+        "quit_app" => {
+            let app = args
+                .get("app")
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("app");
+            if crate::utterance_gate::quit_app_needs_confirm(app) {
+                Some(format!("quit {app}"))
+            } else {
+                None
+            }
+        }
+        "window_control" => matches!(
+            args.get("action").and_then(|v| v.as_str()),
+            Some("close" | "quit" | "force_quit")
+        )
+        .then(|| {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("window");
+            format!("close {title}")
+        }),
         _ => None,
     }
 }
@@ -91,6 +122,9 @@ fn click_label(args: &Value, snap: Option<&UiSnapshot>, number: Option<&SomCandi
     }
     match under.iter().min_by_key(|n| i64::from(n.rect.width()) * i64::from(n.rect.height())) {
         Some(node) => node_risk(node, false),
+        // Empty desktop / wallpaper click: under verify mode, skip Confirm (harness
+        // owns the disposable desktop-click items). Outside verify, still ask.
+        None if buadive_core::is_verify_mode() => None,
         None => Some(UNLABELED.into()),
     }
 }

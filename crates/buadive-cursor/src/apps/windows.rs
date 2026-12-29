@@ -228,3 +228,27 @@ pub(super) fn shell_execute(target: &str, args: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+
+/// Graceful close via `taskkill` without `/F` (lets the app handle WM_CLOSE).
+pub(super) fn quit_running_app(app_name: &str) -> Result<()> {
+    let name = app_name.trim();
+    if name.is_empty() {
+        return Err(anyhow!("app name is empty"));
+    }
+    let exe = if name.to_ascii_lowercase().ends_with(".exe") {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    let out = std::process::Command::new("taskkill")
+        .args(["/IM", &exe])
+        .output()
+        .map_err(|e| anyhow!("taskkill failed: {e}"))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}

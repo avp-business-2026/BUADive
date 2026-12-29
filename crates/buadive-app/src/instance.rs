@@ -6,7 +6,7 @@ mod platform;
 #[path = "instance/macos.rs"]
 mod platform;
 
-pub use platform::{Instance, claim};
+pub use platform::{Instance, claim, claim_with};
 
 #[cfg(test)]
 mod tests {
@@ -17,10 +17,19 @@ mod tests {
         let config = std::env::temp_dir().join(format!("bua-instance-{}", std::process::id()));
         let running = claim(&config).expect("the first launch runs");
         assert!(!running.open_requested());
+        assert!(!running.listen_requested());
 
         assert!(claim(&config).is_none());
         assert!(running.open_requested());
         assert!(!running.open_requested(), "one launch opens the window once");
+
+        #[cfg(unix)]
+        {
+            assert!(claim_with(&config, true).is_none());
+            assert!(running.open_requested());
+            assert!(running.listen_requested());
+            assert!(!running.listen_requested(), "listen is one-shot");
+        }
 
         // Windows paths ignore case, so this is still the same profile.
         #[cfg(windows)]

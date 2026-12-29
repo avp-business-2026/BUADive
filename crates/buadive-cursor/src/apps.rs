@@ -100,6 +100,40 @@ impl AppCatalog {
         scored.into_iter().take(limit).map(|(_, a)| a.clone()).collect()
     }
 
+    /// Gracefully quit a running desktop app (macOS: AppleScript quit / NSRunningApplication
+    /// terminate semantics; never force-kill).
+    pub fn quit_app(&self, app_query: &str) -> Result<String> {
+        let q = app_query.trim();
+        if q.is_empty() {
+            return Err(anyhow!("app name is empty"));
+        }
+        if is_self_app_name(q) {
+            return Err(anyhow!(
+                "Refusing to quit BUA Dive itself via quit_app — use Stop / Esc twice"
+            ));
+        }
+        let alias = platform::alias(&q.to_ascii_lowercase());
+        let display = if let Some(target) = alias {
+            // Alias may be a path or short name — prefer catalog display name when available.
+            self.search(Some(q), 1)
+                .into_iter()
+                .next()
+                .map(|a| a.name)
+                .unwrap_or_else(|| target.to_string())
+        } else if let Some(best) = self.search(Some(q), 1).into_iter().next() {
+            best.name
+        } else {
+            q.to_string()
+        };
+        // Prefer the .app bundle stem / display name for AppleScript.
+        let quit_name = Path::new(&display)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(display.as_str());
+        platform::quit_running_app(quit_name)?;
+        Ok(format!("Quit '{}'", quit_name))
+    }
+
     /// Resolves a user-friendly app name ("spotify", "vs code", "calc", "chrome") and launches it instantly.
     pub fn launch_app(&self, app_query: &str, args: Option<&str>) -> Result<String> {
         let q = app_query.trim();
@@ -221,13 +255,33 @@ impl AppCatalog {
         max_results: usize,
         sort_newest: bool,
     ) -> Result<(PathBuf, Vec<FileEntry>)> {
-        let root = Self::resolve_known_path(raw_path.unwrap_or("Desktop"));
+        let raw = raw_path.unwrap_or("Desktop");
+        if is_restricted_system_path(raw) {
+            return Err(anyhow!(
+                "list_files refuses system path '{}'; use Desktop/Downloads/Documents or a user folder the request named",
+                raw.trim()
+            ));
+        }
+        let root = Self::resolve_known_path(raw);
         if !root.exists() {
             return Err(anyhow!("directory not found: {}", root.display()));
         }
+        // Home root / bare ~ — never deep-scan for *.log style queries.
+        let home_root = root == home();
         let q = query.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+        if home_root && q.is_some() {
+            return Err(anyhow!(
+                "list_files will not deep-scan the home folder for a query; name Downloads/Documents/Desktop or a specific path"
+            ));
+        }
         let mut entries = Vec::new();
-        let max_depth = if q.is_some() { 3 } else { 1 };
+        let max_depth = if home_root {
+            1
+        } else if q.is_some() {
+            3
+        } else {
+            1
+        };
         // Scan up to 240 candidates before sorting by modified_secs so the newest file is NEVER missed!
         let scan_cap = if sort_newest {
             max_results.clamp(1, 80).max(240)
@@ -265,6 +319,51 @@ impl AppCatalog {
             Ok(format!("{}\n... [truncated]", truncated))
         }
     }
+}
+
+/// Absolute system roots that exploratory `list_files` must never walk.
+pub fn is_restricted_system_path(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase().replace('\\', "/");
+    if matches!(
+        lower.as_str(),
+        "/" | "/var"
+            | "/var/log"
+            | "/etc"
+            | "/usr"
+            | "/bin"
+            | "/sbin"
+            | "/opt"
+            | "/dev"
+            | "/proc"
+            | "/tmp"
+            | "/private"
+            | "/system"
+            | "/library"
+            | "c:\\"
+            | "c:/"
+            | "c:\\windows"
+            | "c:/windows"
+    ) {
+        return true;
+    }
+    [
+        "/var/",
+        "/etc/",
+        "/usr/",
+        "/system/",
+        "/library/",
+        "/private/",
+        "/dev/",
+        "/proc/",
+        "c:/windows/",
+        "c:\\windows\\",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
 }
 
 pub(crate) fn home() -> PathBuf {
@@ -352,5 +451,16 @@ mod tests {
         assert!(is_self_app_name("BUA Dive"));
         assert!(is_self_app_name("buadive.exe"));
         assert!(cat.launch_app("BUA Dive", None).is_err());
+    }
+
+    #[test]
+    fn list_files_rejects_system_roots() {
+        assert!(is_restricted_system_path("/"));
+        assert!(is_restricted_system_path("/var/log"));
+        assert!(is_restricted_system_path("/etc"));
+        assert!(!is_restricted_system_path("Downloads"));
+        assert!(!is_restricted_system_path("Desktop"));
+        assert!(AppCatalog::list_files_sorted(Some("/var/log"), Some("log"), 10, false).is_err());
+        assert!(AppCatalog::list_files_sorted(Some("~"), Some("*.log"), 10, false).is_err());
     }
 }

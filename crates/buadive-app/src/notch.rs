@@ -26,8 +26,8 @@ mod platform;
 
 #[cfg(unix)]
 pub use platform::attach;
-#[cfg(target_os = "linux")]
-pub use platform::control;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use platform::{control, control_doctor, control_say};
 pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
@@ -69,6 +69,8 @@ pub struct NotchShared {
     pub config: Arc<RwLock<AppConfig>>,
     pub open_companion: Arc<AtomicBool>,
     pub quit: Arc<AtomicBool>,
+    /// Tokio handle for listen-path provider prewarm (Skydive-parity warm on mic open).
+    pub runtime: tokio::runtime::Handle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -230,16 +232,93 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
     Ok(())
 }
 
+fn warm_listen_path(shared: &NotchShared) {
+    buadive_cursor::ensure_frame_ring_running();
+    let cfg = shared.config.read().clone();
+    let providers = shared
+        .harness
+        .providers
+        .for_account(cfg.account_id(&cfg.provider))
+        .with_cli_isolation(cfg.cli_isolation_enabled());
+    let kind = cfg.provider.clone();
+    let model = cfg.model.clone();
+    let effort = cfg.reasoning_effort;
+    let prompt = buadive_agent::harness::standby_system_prompt(&cfg);
+    let byok = cfg.api().clone();
+    shared.runtime.spawn(async move {
+        if kind.is_byok() {
+            let _ = providers.warm_up_byok(kind.clone(), &byok).await;
+        }
+        let _ = providers
+            .warm_up_session(kind, &model, effort, &prompt)
+            .await;
+    });
+}
+
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
         st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
         if on {
+            // Skydive-parity: warm frame ring + HTTP/2 as soon as the mic opens.
+            warm_listen_path(&st.shared);
             // DIVE2 §1: Trigger concurrent UIA, readiness, and network preparation on mic activation!
             st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
         } else {
             st.expanded_row = None;
         }
+        st.last_tick = Instant::now();
+        ensure_timer(hwnd, st, true);
+    }
+}
+
+/// Inject a voice-final into the live companion (deterministic Mac verification; no mic).
+/// Goes through the same `SteerEvent::voice_final` → utterance gate → harness path as spoken
+/// commands, so `commands.log` records `timing: speech-final`.
+pub fn inject_voice_final(text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let mut guard = state_slot().lock();
+    let Some(st) = guard.as_mut() else {
+        tracing::warn!("inject_voice_final: notch not running");
+        return;
+    };
+    // Warm the same path wake-word listen uses before the utterance.
+    warm_listen_path(&st.shared);
+    st.shared
+        .hub
+        .send(buadive_core::SteerEvent::prepare_session(""));
+    if let Some(commands) = buadive_core::app_command::parse(text) {
+        let _ = st.shared.hub.send_app_commands(&commands);
+    } else {
+        let words = text.split_whitespace().count().max(1);
+        st.shared.hub.send(
+            buadive_core::SteerEvent::voice_final(text, words)
+                .in_session(buadive_voice::next_session()),
+        );
+    }
+    st.last_tick = Instant::now();
+    drop(guard);
+    wake();
+}
+
+/// Start listening if the mic is off. Used by wake-word launchers (`buadive control listen`).
+fn start_listening_mic(hwnd: Window) {
+    if let Some(st) = state_slot().lock().as_mut() {
+        if st.shared.voice.is_listening() {
+            return;
+        }
+        if !st.shared.voice.ui_state().ready {
+            tracing::warn!("Voice engine not ready; cannot start listening yet");
+            return;
+        }
+        st.shared.voice.start_listening();
+        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+        warm_listen_path(&st.shared);
+        st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
+        st.shared.open_companion.store(true, Ordering::SeqCst);
         st.last_tick = Instant::now();
         ensure_timer(hwnd, st, true);
     }
@@ -608,13 +687,25 @@ fn tick_notch_animation(hwnd: Window) {
         #[cfg(unix)]
         update_caption(st);
         let live = live_status(st);
-        if live.running
-            && !buadive_cursor::is_synthetic_escape_active()
-            && escape_down()
-        {
+        // Esc twice within 1s hard-stops (Skydive parity). Single Esc still cancels while live.
+        let esc = escape_down();
+        let synthetic_esc = buadive_cursor::is_synthetic_escape_active();
+        if buadive_cursor::note_escape_edge(esc, synthetic_esc) {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
+            // Leave escape_double_tap_stop set so the harness can record
+            // "Stopped (Esc twice)." — harness clears the flag.
+        } else if live.running && !synthetic_esc && esc {
+            let _ = buadive_cursor::emergency_release_all_inputs();
+            st.shared.harness.lens.clear();
+            st.shared.hub.request_cancel();
+        }
+        // Physical mouse motion while the agent is running pauses further actions briefly.
+        if live.running {
+            if let Some((x, y)) = buadive_cursor::cursor_pos() {
+                buadive_cursor::poll_cursor_as_physical(x, y);
+            }
         }
         let listening = st.shared.voice.is_listening();
         let active_provider = st.shared.config.read().provider.clone();

@@ -95,7 +95,10 @@ impl ProviderCapabilities {
                 supports_sidecar_compaction: false,
                 supports_persistent_session: true,
             },
-            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => Self {
+            ProviderKind::OpenAiByok
+            | ProviderKind::XaiByok
+            | ProviderKind::AnthropicByok
+            | ProviderKind::GeminiByok => Self {
                 supports_streaming_actions: true,
                 supports_sidecar_compaction: true,
                 supports_persistent_session: true,

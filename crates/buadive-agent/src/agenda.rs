@@ -34,7 +34,10 @@ pub(crate) fn is_ephemeral_paused_goal(goal: &str) -> bool {
     {
         return true;
     }
-    [
+    // Multi-word complaint markers may match as substrings; single-token greetings
+    // ("hi"/"hey"/"hello") MUST use word boundaries — otherwise "close this tab"
+    // matches "hi" inside "this" and gets dropped as ephemeral on Interrupt.
+    let complaint = [
         "bro ",
         "bro,",
         "no bro",
@@ -42,12 +45,20 @@ pub(crate) fn is_ephemeral_paused_goal(goal: &str) -> bool {
         "i told you",
         "don't click",
         "not click",
-        "hello",
-        "hi",
-        "hey",
     ]
     .iter()
-    .any(|p| low == p.trim() || low.starts_with(p) || low.contains(p))
+    .any(|p| low == p.trim() || low.starts_with(p) || low.contains(p));
+    if complaint {
+        return true;
+    }
+    words.iter().any(|w| matches!(*w, "hi" | "hey" | "hello"))
+        && !words.iter().any(|w| {
+            matches!(
+                *w,
+                "open" | "launch" | "draw" | "search" | "find" | "play" | "close" | "copy" | "paste"
+                    | "click" | "type" | "scroll" | "switch" | "go"
+            )
+        })
 }
 
 /// True when a replacement command explicitly pivots away from the prior workflow
@@ -178,6 +189,83 @@ pub(crate) enum SpeechRouteKind {
     ExplicitDetour,
     Hold,
     Stop,
+}
+
+/// Short corrective / protest utterances right after a run (e.g. `"not all tabs"`, `"no"`,
+/// `"stop"`, `"don't"`) that must NOT start a new destructive goal. Treat as stop/clarify.
+pub(crate) fn is_standalone_protest(raw_text: &str) -> bool {
+    let raw = clean(raw_text);
+    let english = buadive_core::russian::interpret(&raw)
+        .or_else(|| buadive_core::arabic::interpret(&raw));
+    let mut text = english.as_deref().unwrap_or(&raw).trim();
+    loop {
+        let before = text;
+        for lead in [
+            "okay ", "ok ", "alright ", "oh ", "ah ", "uh ", "um ", "hey ", "yo ", "bro ", "wait ",
+        ] {
+            if let Some(rest) = text.strip_prefix(lead) {
+                text = rest.trim_start_matches([' ', ',']);
+            }
+        }
+        if text == before {
+            break;
+        }
+    }
+    let text = text
+        .trim_end_matches([' ', '.', '!', '?', ','])
+        .trim();
+    if text.is_empty() {
+        return false;
+    }
+    // A protest that also names a replacement goal ("no, open Firefox") is not standalone.
+    if [
+        "open ", "launch ", "go to ", "switch ", "click ", "type ", "search ", "draw ", "play ",
+        "scroll ", "close all", "close every",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+    {
+        return false;
+    }
+    matches!(
+        text,
+        "no"
+            | "nope"
+            | "nah"
+            | "stop"
+            | "cancel"
+            | "abort"
+            | "don't"
+            | "dont"
+            | "do not"
+            | "don't do that"
+            | "dont do that"
+            | "do not do that"
+            | "don't do it"
+            | "dont do it"
+            | "stop that"
+            | "stop it"
+            | "not that"
+            | "not all"
+            | "not all tabs"
+            | "not all the tabs"
+            | "not every tab"
+            | "not every tabs"
+            | "not all tab"
+            | "never mind"
+            | "nevermind"
+            | "scratch that"
+            | "forget that"
+            | "forget it"
+            | "wait no"
+            | "no thanks"
+            | "that's wrong"
+            | "thats wrong"
+            | "wrong"
+    ) || text.starts_with("not all")
+        || text.starts_with("don't ")
+        || text.starts_with("dont ")
+        || text.starts_with("do not ")
 }
 
 /// Returns true for standalone courtesy / acknowledgment phrases (`"Thank you."`, `"Thanks!"`,
@@ -1106,6 +1194,40 @@ mod tests {
                 matches!(route(&active, &voice(2, cmd)), Some(Change::Replace(_))),
                 "expected Replace for: {cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn close_this_tab_is_not_ephemeral_because_of_hi_substring() {
+        assert!(
+            !is_ephemeral_paused_goal("Can you close this tab?"),
+            "\"this\" must not match greeting \"hi\""
+        );
+        assert!(!is_ephemeral_paused_goal("close this tab"));
+        assert!(!is_ephemeral_paused_goal("open Google Chrome"));
+        assert!(is_ephemeral_paused_goal("hi"));
+        assert!(is_ephemeral_paused_goal("hey"));
+        assert!(is_ephemeral_paused_goal("hello"));
+        assert!(is_ephemeral_paused_goal("Bro, it's literally there."));
+    }
+
+    #[test]
+    fn standalone_protests_are_not_new_destructive_goals() {
+        for phrase in [
+            "Not all tabs, ah.",
+            "not all tabs",
+            "no",
+            "nope",
+            "stop",
+            "don't",
+            "don't do that",
+            "Never mind",
+        ] {
+            assert!(is_standalone_protest(phrase), "{phrase}");
+        }
+        // Replacement goals must still run.
+        for phrase in ["no, open Firefox", "don't stop — open Chrome", "stop scrolling and open Docs"] {
+            assert!(!is_standalone_protest(phrase), "{phrase}");
         }
     }
 

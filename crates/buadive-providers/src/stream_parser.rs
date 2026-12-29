@@ -544,6 +544,8 @@ pub fn is_allowed_tool(tool: &str) -> bool {
         "open_url"
             | "switch_tab"
             | "open_app"
+            | "quit_app"
+            | "launch"
             | "list_apps"
             | "open_path"
             | "list_files"
@@ -558,6 +560,11 @@ pub fn is_allowed_tool(tool: &str) -> bool {
             | "expand"
             | "hotkey"
             | "escape"
+            | "spotlight"
+            | "space_left"
+            | "space_right"
+            | "paste"
+            | "confirm"
             | "scroll"
             | "drag"
             | "drag_drop"
@@ -596,12 +603,44 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
                 return Err("open_url requires non-empty 'url'".into());
             }
         }
-        "open_app" => {
-            let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+        "open_app" | "launch" | "quit_app" => {
+            let app = args
+                .get("app")
+                .or_else(|| args.get("bundle_id"))
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if app.is_empty() {
-                return Err("open_app requires non-empty 'app'".into());
+                return Err(format!("{tool} requires non-empty 'app' (or bundle_id/name)"));
+            }
+            if tool == "open_app" || tool == "launch" {
+                if let Some(extra) = args.get("args") {
+                    let quit_like = match extra {
+                        Value::String(s) => {
+                            let t = s.trim().to_ascii_lowercase();
+                            t == "-q" || t.contains("--quit") || t.split_whitespace().any(|p| p == "-q")
+                        }
+                        Value::Array(items) => items.iter().any(|v| {
+                            v.as_str().is_some_and(|s| {
+                                let t = s.trim().to_ascii_lowercase();
+                                t == "-q" || t == "--quit" || t == "quit"
+                            })
+                        }),
+                        _ => false,
+                    };
+                    if quit_like {
+                        return Err(
+                            "open_app must not encode quit via args; use quit_app".into(),
+                        );
+                    }
+                }
             }
         }
+        "spotlight" => {
+            // Empty query opens Spotlight/launcher only — allowed.
+        }
+        "paste" | "confirm" | "space_left" | "space_right" | "wait" => {}
         "switch_tab" => {
             let target = args
                 .get("target")
@@ -650,7 +689,14 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
 pub fn is_navigation_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "open_url" | "switch_tab" | "open_app" | "open_path" | "window_control" | "focus_window"
+        "open_url"
+            | "switch_tab"
+            | "open_app"
+            | "launch"
+            | "open_path"
+            | "window_control"
+            | "focus_window"
+            | "spotlight"
     )
 }
 
@@ -665,7 +711,24 @@ pub fn is_reversible_early_stream_tool(tool: &str, args: &Value) -> bool {
     match tool {
         "list_apps" | "list_files" | "read_file" | "list_windows" | "memory_search"
         | "memory_read" => true,
-        "open_url" | "open_app" | "switch_tab" | "open_path" | "focus_window" => true,
+        "quit_app" => false,
+        "open_url" | "open_app" | "switch_tab" | "open_path" | "focus_window" => {
+            // open_app with extra args is not a reversible early stream (blocks -q quit hack).
+            if tool == "open_app" {
+                if let Some(extra) = args.get("args") {
+                    let has_extra = match extra {
+                        Value::String(s) => !s.trim().is_empty(),
+                        Value::Array(a) => !a.is_empty(),
+                        Value::Null => false,
+                        _ => true,
+                    };
+                    if has_extra {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
         "window_control" => {
             let act = args
                 .get("action")
@@ -1055,5 +1118,30 @@ mod tests {
         assert!(p.has_failed());
         // Already-validated seq 1 is still accounted for via last_seq() so caller discards ONLY unexecuted steps!
         assert_eq!(p.last_seq(), 1);
+    }
+
+    #[test]
+    fn open_app_bundle_id_and_skydive_verb_schema() {
+        assert!(validate_tool_schema(
+            "open_app",
+            &serde_json::json!({"bundle_id": "com.apple.Music"})
+        )
+        .is_ok());
+        assert!(validate_tool_schema(
+            "launch",
+            &serde_json::json!({"target": "Music"})
+        )
+        .is_err());
+        assert!(!is_reversible_early_stream_tool(
+            "launch",
+            &serde_json::json!({"app": "Music"})
+        ));
+        assert!(is_reversible_early_stream_tool(
+            "open_app",
+            &serde_json::json!({"app": "Music"})
+        ));
+        assert!(!is_navigation_tool("space_left"));
+        assert!(is_navigation_tool("launch"));
+        assert!(is_navigation_tool("spotlight"));
     }
 }

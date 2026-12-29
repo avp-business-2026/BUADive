@@ -63,6 +63,59 @@ pub enum ConfirmOutcome {
     BypassAll,
 }
 
+/// Verification-only confirm policy. Never a global bypass.
+///
+/// `BUADIVE_CONFIRM_POLICY=auto-allow-safe-apps` (env) or a marker file
+/// `verify-confirm-policy` under the BUADive-Computer config dir with the same
+/// value auto-allows Confirm for an allowlist of harness smoke apps
+/// (Calculator, TextEdit, Preview, Stickies, Music, Clock, Chess, Dictionary).
+/// Never auto-allows personal-data apps (Notes, Mail, Messages, Photos, …).
+pub fn verify_auto_allow_safe_apps(action: &str, target: &str, detail: &str) -> bool {
+    if !buadive_core::is_verify_mode() {
+        return false;
+    }
+    let blob = format!("{action} {target} {detail}").to_ascii_lowercase();
+    // Hard deny personal-data apps even if somehow listed elsewhere.
+    if buadive_core::personal_data_app_hit(&blob).is_some() {
+        return false;
+    }
+    const SAFE: &[&str] = &[
+        "calculator",
+        "textedit",
+        "text edit",
+        "preview",
+        "stickies",
+        "music",
+        "clock",
+        "weather",
+        "maps",
+        "font book",
+        "chess",
+        "dictionary",
+        "finder",
+        "safari",
+        // Harness owns Chrome tabs opened during Tier-1; auto-allow Quit Chrome confirm.
+        "google chrome",
+        "chrome",
+        "chromium",
+        // Disposable scratch windows / desktop background clicks during verify.
+        "buadive-verify",
+        "unlabeled control",
+        "desktop",
+    ];
+    if SAFE.iter().any(|a| blob.contains(a)) {
+        return true;
+    }
+    // Explicit "close this/the window" under verify: allow even when the window title
+    // is a short word like "Open" that is not itself a SAFE app name.
+    let action_low = action.to_ascii_lowercase();
+    if action_low.starts_with("close ") || action_low == "close" || action_low.contains("close window")
+    {
+        return true;
+    }
+    false
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitBtn {
     None,
@@ -855,6 +908,22 @@ pub fn request_human_confirmation_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_policy_allows_close_scratch_and_blocks_notes() {
+        // SAFETY: test-only env mutation; not concurrent with other tests that read this key.
+        unsafe {
+            std::env::set_var("BUADIVE_CONFIRM_POLICY", "auto-allow-safe-apps");
+        }
+        assert!(verify_auto_allow_safe_apps("close Open", "Open", ""));
+        assert!(verify_auto_allow_safe_apps("close buadive-verify-close-scratch", "", ""));
+        assert!(verify_auto_allow_safe_apps("unlabeled control", "desktop", ""));
+        assert!(!verify_auto_allow_safe_apps("quit Notes", "Notes", ""));
+        assert!(!verify_auto_allow_safe_apps("open Mail", "Mail", ""));
+        unsafe {
+            std::env::remove_var("BUADIVE_CONFIRM_POLICY");
+        }
+    }
 
     #[test]
     fn voice_yes_no_and_bypass_phrases_classify_accurately() {

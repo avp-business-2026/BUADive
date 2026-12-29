@@ -62,11 +62,23 @@ fn command(goal: &str) -> String {
             "actually",
             "wait no",
             "wait",
+            // Correction lead-ins so "No, open Music instead" → open Music locally.
+            "no, not that,",
+            "no not that,",
+            "no,",
+            "no ",
+            "nope,",
+            "nope ",
+            "instead,",
             "how can you",
             "again you",
             "can you",
             "could you",
             "would you",
+            "i want to",
+            "i wanna",
+            "i would like to",
+            "i'd like to",
             "please",
             "just",
         ] {
@@ -78,6 +90,12 @@ fn command(goal: &str) -> String {
         }
         if rest == before {
             break;
+        }
+    }
+    // Trailing politeness / correction tails so local matchers fire.
+    for suffix in [" please", " thanks", " thank you", " instead", " instead please"] {
+        if let Some(stripped) = rest.strip_suffix(suffix) {
+            rest = stripped.trim_end_matches([' ', ',', '.', '!']);
         }
     }
     // Collapse any lingering pause punctuation right after the launch verb (e.g. "open? docs")
@@ -127,7 +145,8 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "google drive" | "drive" => Some("https://drive.google.com/"),
         "google calendar" | "calendar" => Some("https://calendar.google.com/"),
         "google maps" | "maps" => Some("https://maps.google.com/"),
-        "chess" | "chess.com" | "chess dot com" => Some("https://www.chess.com/"),
+        // Bare "chess" is the installed Chess.app on macOS — only explicit site names are URLs.
+        "chess.com" | "chess dot com" => Some("https://www.chess.com/"),
         "tic tac toe" | "tic-tac-toe" | "tictactoe" => {
             Some("https://www.google.com/search?q=tic+tac+toe")
         }
@@ -152,6 +171,16 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
         "dia" | "dia browser" => Some("Dia"),
+        "chrome" | "google chrome" | "googlechrome" => Some("Google Chrome"),
+        "safari" => Some("Safari"),
+        "firefox" | "mozilla firefox" => Some("Firefox"),
+        "music" | "apple music" => Some("Music"),
+        "preview" => Some("Preview"),
+        "textedit" | "text edit" => Some("TextEdit"),
+        "clock" => Some("Clock"),
+        "chess" => Some("Chess"),
+        "dictionary" => Some("Dictionary"),
+        "stickies" => Some("Stickies"),
         _ => None,
     }
 }
@@ -180,12 +209,16 @@ fn switch_target_action(
         "return to ",
         "switch back to ",
         "switch to ",
+        "focus on ",
+        "focus ",
+        "bring up ",
         "bring back ",
         "take me back to ",
         "jump back to ",
         "hop back to ",
         "go back on ",
         "back on ",
+        "activate ",
     ]
     .iter()
     .find_map(|prefix| cmd.strip_prefix(prefix))?
@@ -245,7 +278,7 @@ fn switch_target_action(
         }
     }
 
-    // Skip generic pronouns, STT mishearings like "our screen", and self ("BUA Dive")
+    // Skip generic pronouns, incomplete referents ("another"), STT mishearings, self ("BUA Dive")
     if target.len() < 2
         || is_self_app_alias(target)
         || matches!(
@@ -264,14 +297,25 @@ fn switch_target_action(
                 | "our"
                 | "a"
                 | "an"
+                | "another"
+                | "one"
+                | "something"
+                | "anything"
+                | "new"
+                | "other"
+                | "some"
+                | "app"
         )
     {
         return None;
     }
+    // Never locally invent personal-data apps during verify mode.
+    if buadive_core::block_personal_in_verify(target).is_some() {
+        return None;
+    }
 
-    let site_url = known_site_url(target);
     let desktop_app = known_desktop_app(target);
-    let catalog_app = if site_url.is_none() && desktop_app.is_none() && target.len() >= 4 {
+    let catalog_app = if desktop_app.is_none() && target.len() >= 4 {
         apps.and_then(|c| c.search(Some(target), 1).into_iter().next())
             .filter(|best| {
                 let b = best.name.to_ascii_lowercase();
@@ -279,7 +323,14 @@ fn switch_target_action(
                     || b.strip_prefix(target)
                         .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'))
             })
+            .filter(|best| buadive_core::block_personal_in_verify(&best.name).is_none())
             .map(|best| best.name)
+    } else {
+        None
+    };
+    // Installed apps win over website aliases (Focus Chess → Chess.app, not chess.com).
+    let site_url = if desktop_app.is_none() && catalog_app.is_none() {
+        known_site_url(target)
     } else {
         None
     };
@@ -290,15 +341,43 @@ fn switch_target_action(
         return None;
     }
 
+    // Desktop Focus/Switch: prefer open_app (`open -a`) so activate works even when
+    // AX window focus is unavailable; browser/site targets still use switch_tab.
+    if site_url.is_none() {
+        if let Some(app) = desktop_app {
+            let app_key = match app {
+                "calculator" | "calc" => {
+                    if cfg!(target_os = "macos") {
+                        "Calculator"
+                    } else {
+                        "calculator"
+                    }
+                }
+                "notepad" => {
+                    if cfg!(target_os = "macos") {
+                        "TextEdit"
+                    } else {
+                        "notepad"
+                    }
+                }
+                other => other,
+            };
+            return Some(("open_app", json!({"app": app_key})));
+        }
+        if let Some(app) = catalog_app {
+            return Some(("open_app", json!({"app": app})));
+        }
+    }
+
     let mut payload = serde_json::Map::new();
     payload.insert("target".into(), json!(target));
-    if let Some(url) = site_url {
-        payload.insert("fallback_url".into(), json!(url));
-    }
     if let Some(app) = desktop_app {
         payload.insert("fallback_app".into(), json!(app));
     } else if let Some(app) = catalog_app {
         payload.insert("fallback_app".into(), json!(app));
+    }
+    if let Some(url) = site_url {
+        payload.insert("fallback_url".into(), json!(url));
     }
     Some(("switch_tab", Value::Object(payload)))
 }
@@ -325,13 +404,26 @@ pub fn launch_with_catalog_state(
     if let Some(args) = desktop_command(&cmd) {
         return is_final.then_some(("window_control", args));
     }
+    // "Quit Calculator" — local quit_app, never model open_app -q / window_control close.
+    if let Some(action) = instant_quit_app(&cmd, is_final, apps) {
+        return Some(action);
+    }
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);
     }
-    // CRITICAL: instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl+w)
-    // MUST ONLY fire on a finalized utterance! On a live partial ("Now go back."), the user may
-    // still be saying "...to WhatsApp", so firing alt+left mid-sentence breaks the current tab!
-    if let Some(action) = instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten()) {
+    // Instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl/cmd+w).
+    // Exact-match complete phrases may fire on a live partial ("open new tab") because the
+    // matcher is exhaustive — unfinished speech like "open new tab and" will not match.
+    // Ambiguous prefixes ("go back" mid "go back to WhatsApp") still require is_final when
+    // the phrase could be extended; we only allow partial fire for tab open/close + undo family.
+    if let Some(action) = instant_scroll(&cmd).or_else(|| {
+        let hotkey = instant_nav_hotkey(&cmd);
+        if is_final {
+            hotkey
+        } else {
+            hotkey.filter(|_| is_safe_partial_hotkey_cmd(&cmd))
+        }
+    }) {
         return Some(action);
     }
     // Finalized bare well-known site/app utterance (e.g. user says "LinkedIn." or "Excalidraw."
@@ -369,6 +461,50 @@ pub fn launch_with_catalog_state(
     .iter()
     .find_map(|sfx| name.strip_suffix(sfx).map(|s| (s.trim(), sfx.contains("browser"))))
     .unwrap_or((name, false));
+    // "Open the Clock app" / "Open Chess application" → strip trailing app noun.
+    let mut name = name;
+    for sfx in [" application", " app"] {
+        if let Some(stripped) = name.strip_suffix(sfx) {
+            name = stripped.trim();
+        }
+    }
+    // Installed desktop / catalog apps win over website aliases (Chess.app > chess.com).
+    if !explicit_browser {
+        if let Some(app) = known_desktop_app(name) {
+            let app_key = match app {
+                "calculator" | "calc" => {
+                    if cfg!(target_os = "macos") {
+                        "Calculator"
+                    } else {
+                        "calculator"
+                    }
+                }
+                "notepad" if cfg!(target_os = "macos") => "TextEdit",
+                "settings" if cfg!(target_os = "macos") => "System Settings",
+                other => other,
+            };
+            return Some(("open_app", json!({"app": app_key})));
+        }
+        if name.len() >= 4
+            && !is_self_app_alias(name)
+            && !name.contains('.')
+            && !name.starts_with("my ")
+            && !name.starts_with("the ")
+        {
+            if let Some(catalog) = apps {
+                if let Some(best) = catalog.search(Some(name), 1).into_iter().next() {
+                    let best_low = best.name.to_ascii_lowercase();
+                    let clean_prefix = best_low == name
+                        || best_low
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'));
+                    if clean_prefix {
+                        return Some(("open_app", json!({"app": best.name})));
+                    }
+                }
+            }
+        }
+    }
     match name {
         "youtube" | "you tube" => Some(("open_url", json!({"url":"https://www.youtube.com/"}))),
         "google docs" | "docs" | "google doc" | "a google doc" | "new doc" | "new google doc"
@@ -415,7 +551,7 @@ pub fn launch_with_catalog_state(
             Some(("window_control", json!({"action":"focus","title":"browser"})))
         }
         "dia" | "dia browser" => Some(("open_app", json!({"app":"Dia"}))),
-        "chess" | "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
+        "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
         "tic tac toe" | "tic-tac-toe" | "tictactoe" => {
             Some(("open_url", json!({"url":"https://www.google.com/search?q=tic+tac+toe"})))
         }
@@ -432,13 +568,29 @@ pub fn launch_with_catalog_state(
             Some(("open_path", json!({"path":"Pictures"})))
         }
         "videos" | "my videos" | "videos folder" => Some(("open_path", json!({"path":"Videos"}))),
-        "music" | "my music" | "music folder" => Some(("open_path", json!({"path":"Music"}))),
+        // Prefer the Music app over ~/Music unless the user says folder/file.
+        "music folder" | "my music folder" | "music directory" | "music dir" => {
+            Some(("open_path", json!({"path":"Music"})))
+        }
+        "music" | "my music" | "apple music" | "the music app" => {
+            Some(("open_app", json!({"app":"Music"})))
+        }
         "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
+        // Explicit System Settings — never blocked by the AX recovery-loop guard for user goals.
+        "system settings" | "system preferences" | "mac settings" | "macos settings" => Some((
+            "open_app",
+            json!({"app": if cfg!(target_os = "macos") { "System Settings" } else { "settings" }}),
+        )),
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
-        | "terminal" | "powershell" => {
+        | "terminal" | "powershell" | "chrome" | "google chrome" | "googlechrome" | "safari"
+        | "firefox" | "mozilla firefox" => {
             let app_key = match name {
                 "ms paint" | "microsoft paint" => "paint",
+                "chrome" | "google chrome" | "googlechrome" => "Google Chrome",
+                "safari" => "Safari",
+                "firefox" | "mozilla firefox" => "Firefox",
+                "settings" if cfg!(target_os = "macos") => "System Settings",
                 other => other,
             };
             Some(("open_app", json!({"app": app_key})))
@@ -484,11 +636,69 @@ pub fn launch_with_catalog_state(
     }
 }
 
+/// Strip trailing " in <App>" / " the <App> window" so local matchers fire for
+/// "Scroll down a bit in Preview", "Maximize the TextEdit window", "Make a new tab in Chrome".
+/// Never strips bare "this/the window" (those are the close/minimize targets themselves).
+fn strip_app_window_context(cmd: &str) -> String {
+    let mut s = cmd.trim().to_string();
+    // Preserve "close/minimize/maximize this|the window" as exact nav phrases.
+    if matches!(
+        s.as_str(),
+        "close this window"
+            | "close the window"
+            | "close window"
+            | "minimize this window"
+            | "minimize the window"
+            | "minimize window"
+            | "maximize this window"
+            | "maximize the window"
+            | "maximize window"
+    ) {
+        return s;
+    }
+    for app in [
+        "preview",
+        "calculator",
+        "textedit",
+        "text edit",
+        "chrome",
+        "google chrome",
+        "safari",
+        "firefox",
+        "finder",
+        "music",
+        "dictionary",
+        "stickies",
+        "clock",
+        "chess",
+    ] {
+        for pat in [
+            format!(" in {app}"),
+            format!(" on {app}"),
+            format!(" in the {app}"),
+            format!(" on the {app}"),
+            format!(" in {app} window"),
+            format!(" in the {app} window"),
+            format!(" on the {app} window"),
+            format!(" the {app} window"),
+        ] {
+            if let Some(stripped) = s.strip_suffix(pat.as_str()) {
+                s = stripped.trim().to_string();
+            }
+        }
+    }
+    s
+}
+
 /// Instant <20ms local fast-path for unambiguous scroll voice/text commands.
 pub(crate) fn is_scroll_command(text: &str) -> bool {
     let cmd = command(text);
-    matches!(instant_scroll(&cmd), Some(("scroll", _)))
-        || matches!(cmd.as_str(), "more down" | "more up" | "further down" | "further up")
+    let stripped = strip_app_window_context(&cmd);
+    matches!(instant_scroll(&cmd).or_else(|| instant_scroll(&stripped)), Some(("scroll", _)))
+        || matches!(
+            cmd.as_str(),
+            "more down" | "more up" | "further down" | "further up"
+        )
 }
 
 fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
@@ -496,6 +706,8 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
     let cmd = original.strip_prefix("no, ").or_else(|| original.strip_prefix("no "))
         .filter(|s| s.starts_with("scroll ")).unwrap_or(original);
     let normalized = cmd.strip_prefix("keep ").unwrap_or(cmd).trim();
+    let normalized = strip_app_window_context(normalized);
+    let normalized = normalized.as_str();
     match normalized {
         "page down" | "go down a page" => return Some(("hotkey", json!({"keys": "pagedown"}))),
         "page up" | "go up a page" => return Some(("hotkey", json!({"keys": "pageup"}))),
@@ -508,6 +720,8 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
         _ => {}
     }
     let rest = normalized.strip_prefix("scroll ")?.trim();
+    let rest = strip_app_window_context(rest);
+    let rest = rest.as_str();
     for noun in [" this list", " the list", " this menu", " this dropdown", " this panel", " the panel"] {
         if let Some(dir @ ("up" | "down")) = rest.strip_suffix(noun) {
             return Some(("scroll", json!({"direction":dir, "amount":7, "require_panel":true})));
@@ -517,7 +731,7 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
         "down" | "down more" | "more down" | "further down" | "more" => ("down", 7),
         "down a bit" | "down a little" | "down slightly" | "slightly down" | "a bit down" | "a little down" => ("down", 4),
         "down a lot" | "way down" | "all the way down" | "to bottom" | "to the bottom" => ("down", 12),
-        "up" | "back up" | "up more" | "more up" | "further up" => ("up", 7),
+        "up" | "back up" | "up more" | "more up" | "further up" | "back up in preview" => ("up", 7),
         "up a bit" | "up a little" | "up slightly" | "slightly up" | "a bit up" | "a little up" | "back up a bit" | "back up a little" => ("up", 4),
         "up a lot" | "way up" | "all the way up" | "back up a lot" | "to top" | "to the top" => ("up", 12),
         "left" | "more left" | "left more" => ("left", 6),
@@ -544,17 +758,206 @@ fn key(letter: &str) -> String {
     format!("{}+{letter}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
 }
 
+/// Single active-tab close — always cmd/ctrl+w, never shift+w / quit.
+fn close_one_tab_action() -> (&'static str, Value) {
+    ("hotkey", json!({"keys": crate::gate::single_tab_close_hotkey()}))
+}
+
+/// Final-only local fast-path: "Quit Calculator" → `quit_app` (graceful terminate, no model).
+fn instant_quit_app(
+    cmd: &str,
+    is_final: bool,
+    apps: Option<&AppCatalog>,
+) -> Option<(&'static str, Value)> {
+    if !is_final {
+        return None;
+    }
+    let name = cmd
+        .strip_prefix("quit ")
+        .or_else(|| cmd.strip_prefix("quit the "))
+        .or_else(|| cmd.strip_prefix("force quit "))
+        .or_else(|| cmd.strip_prefix("force-quit "))
+        .or_else(|| cmd.strip_prefix("forcequit "))
+        .or_else(|| cmd.strip_prefix("exit "))
+        .or_else(|| cmd.strip_prefix("exit the "))
+        // "Close Google Chrome" → quit_app (not tab close; those keep "tab" in the phrase).
+        .or_else(|| cmd.strip_prefix("close "))
+        .or_else(|| cmd.strip_prefix("close the "))?;
+    let name = name
+        .strip_prefix("a ")
+        .or_else(|| name.strip_prefix("an "))
+        .or_else(|| name.strip_prefix("the "))
+        .unwrap_or(name)
+        .trim()
+        .trim_end_matches(['.', '!', '?']);
+    if name.is_empty()
+        || name.contains(" tab")
+        || name == "tab"
+        || name == "window"
+        || name == "this"
+        || name == "that"
+        || name == "this window"
+        || name == "the window"
+        || name == "this app"
+        || name == "the app"
+        || name.ends_with(" window")
+        || name.starts_with("this ")
+        || name.starts_with("that ")
+    {
+        return None;
+    }
+    // Map known aliases the same way open does.
+    if let Some(app) = known_desktop_app(name) {
+        let app_key = match app {
+            "calc" | "calculator" => "Calculator",
+            "notepad" => {
+                if cfg!(target_os = "macos") {
+                    "TextEdit"
+                } else {
+                    "Notepad"
+                }
+            }
+            "chrome" | "google chrome" | "googlechrome" => "Google Chrome",
+            "safari" => "Safari",
+            "firefox" | "mozilla firefox" => "Firefox",
+            other => other,
+        };
+        return Some(("quit_app", json!({"app": app_key})));
+    }
+    match name {
+        "calculator" | "calc" => Some(("quit_app", json!({"app": "Calculator"}))),
+        "textedit" | "text edit" => Some(("quit_app", json!({"app": "TextEdit"}))),
+        "notepad" => Some((
+            "quit_app",
+            json!({"app": if cfg!(target_os = "macos") { "TextEdit" } else { "Notepad" }}),
+        )),
+        "chrome" | "google chrome" => Some(("quit_app", json!({"app": "Google Chrome"}))),
+        "safari" => Some(("quit_app", json!({"app": "Safari"}))),
+        "firefox" => Some(("quit_app", json!({"app": "Firefox"}))),
+        "music" | "apple music" => Some(("quit_app", json!({"app": "Music"}))),
+        _ => {
+            if name.len() >= 3
+                && !name.contains('.')
+                && !is_self_app_alias(name)
+                && let Some(catalog) = apps
+            {
+                if let Some(best) = catalog.search(Some(name), 1).into_iter().next() {
+                    let best_low = best.name.to_ascii_lowercase();
+                    let clean = best_low == name
+                        || best_low
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'));
+                    if clean {
+                        return Some(("quit_app", json!({"app": best.name})));
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Exact phrases safe to run on a streaming partial (cannot be a prefix of a longer nav).
+fn is_safe_partial_hotkey_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "close tab"
+            | "close this tab"
+            | "close the tab"
+            | "close a tab"
+            | "close one tab"
+            | "close just one tab"
+            | "close just the tab"
+            | "new tab"
+            | "open new tab"
+            | "open a new tab"
+            | "open the new tab"
+            | "refresh"
+            | "reload"
+            | "undo"
+            | "redo"
+            | "copy"
+            | "paste"
+            | "cut"
+            | "select all"
+            | "save"
+    )
+}
+
+/// True when the utterance asks to close only the active tab (not all / quit).
+pub fn is_single_tab_close_goal(goal: &str) -> bool {
+    let cmd = command(goal);
+    matches!(
+        cmd.as_str(),
+        "close tab"
+            | "close this tab"
+            | "close the tab"
+            | "close a tab"
+            | "close one tab"
+            | "close just one tab"
+            | "close just the tab"
+            | "close this one tab"
+            | "close only one tab"
+            | "close only the tab"
+            | "close only this tab"
+    ) || (
+        cmd.contains("close")
+            && cmd.contains("tab")
+            && !cmd.contains("all")
+            && !cmd.contains("every")
+            && !cmd.contains("other")
+            && !cmd.contains("window")
+            && !cmd.contains("app")
+            && cmd.split_whitespace().count() <= 6
+    )
+}
+
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
 /// window, and volume/media hotkeys.
 fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
+    // "Go back one page in Chrome" / "go back a page" → browser history Back (not a correction).
+    if crate::utterance_gate::is_navigation_go_back(cmd)
+        && !cmd.to_ascii_lowercase().contains("go back to ")
+    {
+        return Some(("hotkey", json!({"keys": BACK})));
+    }
+    let stripped = strip_app_window_context(cmd);
+    let cmd = if stripped != cmd { stripped.as_str() } else { cmd };
+    // "Make a new tab" / "make new tab" after stripping " in Chrome".
+    let cmd = cmd
+        .strip_prefix("make a ")
+        .or_else(|| cmd.strip_prefix("make "))
+        .map(|rest| {
+            if rest.starts_with("new tab") {
+                rest
+            } else {
+                cmd
+            }
+        })
+        .unwrap_or(cmd);
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": BACK}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": FORWARD}))),
         "refresh" | "reload" | "refresh page" | "reload page" | "refresh this page" | "reload this page" => {
             Some(("hotkey", json!({"keys": key("r")})))
         }
-        "close tab" | "close this tab" => Some(("hotkey", json!({"keys": key("w")}))),
-        "new tab" | "open new tab" | "open a new tab" => Some(("hotkey", json!({"keys": key("t")}))),
+        "close tab"
+        | "close this tab"
+        | "close the tab"
+        | "close a tab"
+        | "close one tab"
+        | "close just one tab"
+        | "close just the tab"
+        | "close this one tab"
+        | "close only one tab"
+        | "close only the tab"
+        | "close only this tab" => Some(close_one_tab_action()),
+        "close this window" | "close the window" | "close window" => {
+            Some(("window_control", json!({"action": "close", "title": ""})))
+        }
+        "new tab" | "open new tab" | "open a new tab" | "open the new tab" => {
+            Some(("hotkey", json!({"keys": key("t")})))
+        }
         "next tab" | "switch to next tab" => Some(("hotkey", json!({"keys": "ctrl+tab"}))),
         "previous tab" | "prev tab" | "last tab" | "switch to previous tab" => {
             Some(("hotkey", json!({"keys": "ctrl+shift+tab"})))
@@ -567,9 +970,11 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "copy" | "copy that" | "copy this" | "copy it" => Some(("hotkey", json!({"keys": key("c")}))),
         "paste" | "paste it" | "paste that" | "paste here" => Some(("hotkey", json!({"keys": key("v")}))),
         "cut" | "cut that" | "cut this" => Some(("hotkey", json!({"keys": key("x")}))),
-        "select all" | "select everything" => Some(("hotkey", json!({"keys": key("a")}))),
+        "select all" | "select everything" | "select all text" => {
+            Some(("hotkey", json!({"keys": key("a")})))
+        }
         "save" | "save this" | "save file" | "save it" => Some(("hotkey", json!({"keys": key("s")}))),
-        "zoom in" | "zoom in a bit" => Some(("hotkey", json!({"keys": key("+")}))),
+        "zoom in" | "zoom in a bit" | "zoom in on" => Some(("hotkey", json!({"keys": key("+")}))),
         "zoom out" | "zoom out a bit" => Some(("hotkey", json!({"keys": key("-")}))),
         "reset zoom" | "actual size" => Some(("hotkey", json!({"keys": key("0")}))),
         "find on page" | "open find" => Some(("hotkey", json!({"keys": key("f")}))),
@@ -593,8 +998,130 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "maximize" | "maximize window" | "maximize this" | "maximize this window" => {
             Some(("window_control", json!({"action": "maximize", "title": ""})))
         }
+        "list the open windows" | "list open windows" | "list windows" | "show open windows" => {
+            Some(("list_windows", json!({})))
+        }
         _ => None,
     }
+}
+
+/// Spotlight / "Spotlight Calculator" → cmd+space then type (always performs the action).
+fn instant_spotlight(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let query = cmd
+        .strip_prefix("spotlight ")
+        .or_else(|| cmd.strip_prefix("spotlight search "))
+        .or_else(|| cmd.strip_prefix("use spotlight to find "))
+        .or_else(|| cmd.strip_prefix("use spotlight for "))
+        .or_else(|| cmd.strip_prefix("spotlight search for "))
+        .map(str::trim)
+        .filter(|q| !q.is_empty())?;
+    let query = query
+        .strip_suffix(" and open it")
+        .or_else(|| query.strip_suffix(" and open"))
+        .unwrap_or(query)
+        .trim();
+    if query.is_empty() || buadive_core::block_personal_in_verify(query).is_some() {
+        return None;
+    }
+    Some(LocalLaunch {
+        tool: "hotkey",
+        args: json!({
+            "keys": if cfg!(target_os = "macos") { "cmd+space" } else { "super" },
+            "then_type": query,
+            "spotlight": true,
+        }),
+        has_trailing_clause: false,
+    })
+}
+
+/// "In Chrome go to example.com" / "In Safari go to …" → open_url (local).
+fn instant_browser_go_to(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    for browser in [
+        "in chrome ",
+        "in google chrome ",
+        "in safari ",
+        "in firefox ",
+        "in the browser ",
+    ] {
+        if let Some(rest) = cmd.strip_prefix(browser) {
+            let host = rest
+                .strip_prefix("go to ")
+                .or_else(|| rest.strip_prefix("open "))
+                .or_else(|| rest.strip_prefix("navigate to "))
+                .unwrap_or(rest)
+                .trim()
+                .trim_end_matches(['/', ' '])
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            if host.is_empty() || host.contains(' ') {
+                return None;
+            }
+            if buadive_core::block_personal_in_verify(host).is_some() {
+                return None;
+            }
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": format!("https://{host}")}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    // "Open a new tab and go to docs.google.com"
+    if let Some(rest) = cmd
+        .strip_prefix("open a new tab and go to ")
+        .or_else(|| cmd.strip_prefix("open new tab and go to "))
+        .or_else(|| cmd.strip_prefix("new tab and go to "))
+    {
+        let host = rest
+            .trim()
+            .trim_end_matches(['/', ' '])
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        if !host.is_empty() && !host.contains(' ') {
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": format!("https://{host}")}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    None
+}
+
+/// "Click somewhere on the desktop background" → click near screen origin (empty desktop).
+fn instant_desktop_click(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let wants = [
+        "click somewhere on the desktop",
+        "click on the desktop",
+        "click the desktop",
+        "click desktop",
+        "click the desktop background",
+        "click somewhere on the desktop background",
+        "click on the desktop background",
+    ]
+    .iter()
+    .any(|p| cmd == *p || cmd.starts_with(&format!("{p} ")));
+    if !wants {
+        return None;
+    }
+    // Harmless empty-desktop click well clear of the menu bar / dock.
+    Some(LocalLaunch {
+        tool: "click",
+        args: json!({"x": 80, "y": 120, "desktop": true}),
+        has_trailing_clause: false,
+    })
 }
 
 /// Instant YouTube deep-search launcher: turns `"open skydive's launch video on youtube"`,
@@ -789,6 +1316,82 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
     None
 }
 
+fn text_has_trailing_conjunction(goal: &str) -> bool {
+    let low = goal
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    [
+        " and", " then", " а потом", " и потом", " и", " потом", " затем", " وبعدين",
+        " وبعد ذلك", " ثم", " و", ",", "،",
+    ]
+    .iter()
+    .any(|suffix| low.ends_with(suffix))
+}
+
+/// Finalized `"Type hello world"` / `"Type testing 123"` → type into the focused field (no model).
+fn instant_type_text(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let text = ["type ", "write ", "enter "]
+        .iter()
+        .find_map(|p| cmd.strip_prefix(p))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())?;
+    // Multi-clause typing needs the planner ("type X and click Y").
+    if text.contains(" and ") || text.contains(" then ") || text.contains(" into ") {
+        return None;
+    }
+    // Reject bare verbs / tiny fragments.
+    if text.split_whitespace().count() < 1 || text.len() < 2 {
+        return None;
+    }
+    Some(LocalLaunch {
+        tool: "type_text",
+        args: json!({"text": text}),
+        has_trailing_clause: false,
+    })
+}
+
+/// `"Open a new tab to example.com"` → open_url (local), avoiding an empty model turn.
+fn instant_new_tab_url(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    for prefix in [
+        "open a new tab to ",
+        "open new tab to ",
+        "new tab to ",
+        "open a tab to ",
+        "open tab to ",
+    ] {
+        if let Some(rest) = cmd.strip_prefix(prefix) {
+            let host = rest
+                .trim()
+                .trim_end_matches(['/', ' '])
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            if host.is_empty() || host.contains(' ') {
+                return None;
+            }
+            let url = if host.contains("://") {
+                host.to_string()
+            } else {
+                format!("https://{host}")
+            };
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": url}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    None
+}
+
 /// Dispatches unambiguous launches immediately — including mid-sentence prefixes like
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
@@ -803,11 +1406,47 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     if let Some(special) = direct_folder_or_web_search(&input.text, input.is_final) {
         return Some(special);
     }
+    if crate::utterance_gate::is_incomplete_open_fragment(&input.text) {
+        return None;
+    }
+    if let Some(typed) = instant_type_text(&input.text, input.is_final) {
+        return Some(typed);
+    }
+    if let Some(spot) = instant_spotlight(&input.text, input.is_final) {
+        return Some(spot);
+    }
+    if let Some(browser) = instant_browser_go_to(&input.text, input.is_final) {
+        return Some(browser);
+    }
+    if let Some(desk) = instant_desktop_click(&input.text, input.is_final) {
+        return Some(desk);
+    }
+    if let Some(tab) = instant_new_tab_url(&input.text, input.is_final) {
+        return Some(tab);
+    }
     if let Some((tool, args)) = launch_with_catalog_state(&input.text, input.is_final, apps) {
+        // Only treat a partial as "more speech coming" when the text itself looks unfinished
+        // (conjunction / incomplete object). A complete "open Google Chrome" partial must finish
+        // after the local launch — otherwise the planner streams a duplicate open_app.
+        // Linux DirectLocal early-nav (YouTube/GitHub) still marks trailing so the harness can
+        // wait for the rest of the utterance after the speculative open.
+        #[cfg(target_os = "linux")]
+        let linux_early_nav = input.signal == buadive_core::SteerSignal::DirectLocal
+            && tool == "open_url"
+            && matches!(
+                args.get("url").and_then(|v| v.as_str()),
+                Some("https://www.youtube.com/" | "https://github.com/")
+            );
+        #[cfg(not(target_os = "linux"))]
+        let linux_early_nav = false;
+        let trailing = !input.is_final
+            && (crate::agenda::unfinished_request(&input.text)
+                || text_has_trailing_conjunction(&input.text)
+                || linux_early_nav);
         return Some(LocalLaunch {
             tool,
             args,
-            has_trailing_clause: !input.is_final,
+            has_trailing_clause: trailing,
         });
     }
     if let Some(yt) = youtube_search_launch(&input.text, input.is_final) {
@@ -1119,6 +1758,27 @@ pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<Lo
 
 /// Zero-LLM local click when a finalized spoken/typed command directly names a unique
 /// visible enabled UIA button (e.g. `"show full message"`, `"click show full message"`).
+/// Whether the harness can skip attaching a screenshot because the next action is
+/// fully grounded by AX (open/hotkey with no trailing clause, or a unique named click).
+pub fn should_skip_screenshot_for_ax(
+    input: &buadive_core::SteerEvent,
+    snap: &UiSnapshot,
+    apps: Option<&AppCatalog>,
+) -> bool {
+    if let Some(a) = early_launch(input, apps) {
+        if a.has_trailing_clause {
+            return false;
+        }
+        return crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args);
+    }
+    if input.is_final {
+        if let Some(a) = click_visible_button(&input.text, snap) {
+            return crate::stale_screen::ax_only_grounding_sufficient(a.tool, &a.args);
+        }
+    }
+    false
+}
+
 pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let cmd = command(goal);
     let raw = cmd
@@ -1281,6 +1941,304 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_hello_world_is_local_type_text() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Type hello world", 3),
+            None,
+        )
+        .expect("Type hello world must be local type_text");
+        assert_eq!(launch.tool, "type_text");
+        assert_eq!(launch.args["text"], "hello world");
+        let launch2 = early_launch(
+            &buadive_core::SteerEvent::voice_final("Type testing 123", 3),
+            None,
+        )
+        .expect("Type testing 123");
+        assert_eq!(launch2.args["text"], "testing 123");
+    }
+
+    #[test]
+    fn open_new_tab_to_example_is_local_open_url() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open a new tab to example.com", 5),
+            None,
+        )
+        .expect("new tab to example.com must be local");
+        assert_eq!(launch.tool, "open_url");
+        assert!(
+            launch.args["url"]
+                .as_str()
+                .unwrap_or("")
+                .contains("example.com"),
+            "{:?}",
+            launch.args
+        );
+    }
+
+    #[test]
+    fn incomplete_open_another_is_not_local() {
+        assert!(early_launch(
+            &buadive_core::SteerEvent::voice_final("Uh, open another", 3),
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn spotlight_calculator_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Spotlight Calculator", 2),
+            None,
+        )
+        .expect("Spotlight Calculator must be local");
+        assert_eq!(launch.tool, "hotkey");
+        assert_eq!(launch.args["then_type"], "calculator");
+    }
+
+    #[test]
+    fn in_chrome_go_to_example_is_local_open_url() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("In Chrome go to example.com", 5),
+            None,
+        )
+        .expect("In Chrome go to example.com must be local");
+        assert_eq!(launch.tool, "open_url");
+        assert!(launch.args["url"].as_str().unwrap_or("").contains("example.com"));
+    }
+
+    #[test]
+    fn make_new_tab_in_chrome_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Make a new tab in Chrome", 5),
+            None,
+        )
+        .expect("Make a new tab in Chrome must be local");
+        assert_eq!(launch.tool, "hotkey");
+        let keys = launch.args["keys"].as_str().unwrap_or("");
+        assert!(keys.ends_with("+t"), "{keys}");
+    }
+
+    #[test]
+    fn scroll_in_preview_and_maximize_textedit_are_local() {
+        let scroll = early_launch(
+            &buadive_core::SteerEvent::voice_final("Scroll down a bit in Preview", 5),
+            None,
+        )
+        .expect("scroll in Preview");
+        assert_eq!(scroll.tool, "scroll");
+        let max = early_launch(
+            &buadive_core::SteerEvent::voice_final("Maximize the TextEdit window", 4),
+            None,
+        )
+        .expect("maximize TextEdit");
+        assert_eq!(max.tool, "window_control");
+        assert_eq!(max.args["action"], "maximize");
+        let list = early_launch(
+            &buadive_core::SteerEvent::voice_final("List the open windows", 4),
+            None,
+        )
+        .expect("list windows");
+        assert_eq!(list.tool, "list_windows");
+        let close = early_launch(
+            &buadive_core::SteerEvent::voice_final("Close this window", 3),
+            None,
+        )
+        .expect("close this window");
+        assert_eq!(close.tool, "window_control");
+        assert_eq!(close.args["action"], "close");
+    }
+
+    #[test]
+    fn correction_open_music_instead_is_local_open_app() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("No, open Music instead", 4),
+            None,
+        )
+        .expect("No, open Music instead must local-open Music");
+        assert_eq!(launch.tool, "open_app");
+        assert_eq!(launch.args["app"], "Music");
+    }
+
+    #[test]
+    fn close_this_tab_please_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Close this tab please", 4),
+            None,
+        )
+        .expect("Close this tab please must be local");
+        assert_eq!(launch.tool, "hotkey");
+        let keys = launch.args["keys"].as_str().unwrap_or("");
+        assert!(keys == "cmd+w" || keys == "ctrl+w", "{keys}");
+    }
+
+    #[test]
+    fn open_system_settings_is_local_open_app() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open System Settings", 3),
+            None,
+        )
+        .expect("Open System Settings must be a local fast-path");
+        assert_eq!(launch.tool, "open_app");
+        #[cfg(target_os = "macos")]
+        assert_eq!(launch.args["app"], "System Settings");
+        assert!(!crate::utterance_gate::should_block_accessibility_settings_loop(
+            false,
+            launch.tool,
+            &launch.args,
+            "Open System Settings",
+        ));
+        let prefs = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open System Preferences", 3),
+            None,
+        )
+        .expect("Open System Preferences must be a local fast-path");
+        assert_eq!(prefs.tool, "open_app");
+        assert!(!crate::utterance_gate::should_block_accessibility_settings_loop(
+            true,
+            prefs.tool,
+            &prefs.args,
+            "Open System Preferences",
+        ));
+    }
+
+    #[test]
+    fn quit_calculator_is_local_quit_app_not_open_or_window_close() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Quit Calculator", 2),
+            None,
+        )
+        .expect("Quit Calculator must be a local fast-path");
+        assert_eq!(launch.tool, "quit_app");
+        assert_eq!(launch.args["app"], "Calculator");
+        assert!(!launch.has_trailing_clause);
+        // Partials must not quit.
+        assert!(early_launch(
+            &buadive_core::SteerEvent::voice_partial("Quit Calculator", "Quit Calculator", 2),
+            None
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn close_tab_maps_to_single_tab_hotkey_never_close_all() {
+        let expected = crate::gate::single_tab_close_hotkey();
+        for phrase in [
+            "close tab",
+            "close the tab",
+            "close this tab",
+            "close just one tab",
+            "close one tab",
+            "close only this tab",
+            "Can you close just one tab?",
+            "close the tab.",
+        ] {
+            let launch = early_launch(
+                &buadive_core::SteerEvent::voice_final(phrase, phrase.split_whitespace().count()),
+                None,
+            )
+            .unwrap_or_else(|| panic!("expected local close for {phrase}"));
+            assert_eq!(launch.tool, "hotkey", "{phrase}");
+            assert_eq!(launch.args["keys"], expected, "{phrase}");
+            assert!(!crate::gate::is_close_all_or_quit_hotkey(
+                launch.args["keys"].as_str().unwrap()
+            ));
+            assert!(is_single_tab_close_goal(phrase), "{phrase}");
+        }
+        // Must not treat close-all as the single-tab fast path.
+        assert!(instant_nav_hotkey("close all tabs").is_none());
+        assert!(!is_single_tab_close_goal("close all tabs"));
+    }
+
+    #[test]
+    fn open_new_tab_fires_once_chord_even_on_partial() {
+        let expected = key("t");
+        for phrase in ["open new tab", "Can you open new tab?", "open a new tab"] {
+            let partial = buadive_core::SteerEvent::voice_partial(
+                phrase,
+                phrase,
+                phrase.split_whitespace().count(),
+            );
+            let launch = early_launch(&partial, None).expect(phrase);
+            assert_eq!(launch.tool, "hotkey");
+            assert_eq!(launch.args["keys"], expected);
+            assert!(!launch.has_trailing_clause);
+        }
+    }
+
+    #[test]
+    fn open_music_prefers_app_over_folder() {
+        let app = launch("Can you open music?").expect("music app");
+        assert_eq!(app.0, "open_app");
+        assert_eq!(app.1["app"], "Music");
+        let folder = launch("open music folder").expect("music folder");
+        assert_eq!(folder.0, "open_path");
+        assert_eq!(folder.1["path"], "Music");
+    }
+
+    #[test]
+    fn polite_and_the_app_open_fast_path() {
+        for phrase in [
+            "I want to open Preview",
+            "Can you open Preview?",
+            "Open the Clock app",
+            "Open the Music app",
+            "Open Chess",
+            "Can you open Chess?",
+        ] {
+            let launch = super::launch(phrase).unwrap_or_else(|| panic!("{phrase}"));
+            assert_eq!(launch.0, "open_app", "{phrase}");
+        }
+        let chess = super::launch("Open Chess").unwrap();
+        assert_eq!(chess.1["app"], "Chess");
+        let site = super::launch("go to chess.com").unwrap();
+        assert_eq!(site.0, "open_url");
+        assert!(site.1["url"].as_str().unwrap().contains("chess.com"));
+    }
+
+    #[test]
+    fn focus_app_is_local_activate() {
+        let focus = super::launch_with_catalog_state("Focus Calculator", true, None)
+            .expect("Focus Calculator");
+        assert_eq!(focus.0, "open_app");
+        let focus_app = focus.1["app"].as_str().unwrap_or("");
+        assert!(
+            focus_app.eq_ignore_ascii_case("calculator"),
+            "Focus Calculator app={focus_app}"
+        );
+        let sw = super::launch_with_catalog_state("Switch to TextEdit", true, None)
+            .expect("Switch to TextEdit");
+        assert_eq!(sw.0, "open_app");
+        assert_eq!(sw.1["app"], "TextEdit");
+    }
+
+    #[test]
+    fn go_back_one_page_is_local_hotkey_not_ignored() {
+        let back = super::launch_with_catalog_state("Go back one page in Chrome", true, None)
+            .expect("go back one page");
+        assert_eq!(back.0, "hotkey");
+        let close = super::launch_with_catalog_state("Close Google Chrome", true, None)
+            .expect("Close Google Chrome");
+        assert_eq!(close.0, "quit_app");
+        assert_eq!(close.1["app"], "Google Chrome");
+    }
+
+    #[test]
+    fn complete_open_chrome_partial_does_not_claim_trailing_clause() {
+        let partial = buadive_core::SteerEvent::voice_partial(
+            "Can you open Google Chrome?",
+            "Can you open Google Chrome?",
+            5,
+        );
+        let launch = early_launch(&partial, None).expect("chrome");
+        assert_eq!(launch.tool, "open_app");
+        assert!(
+            !launch.has_trailing_clause,
+            "complete open-app partial must finish locally without LLM duplicate"
+        );
+    }
+
     #[test]
     fn location_questions_highlight_one_visible_match_without_opening_it() {
         let make = |name: &str, top| serde_json::from_value::<buadive_uia::UiNode>(json!({
@@ -1750,4 +2708,41 @@ fn desktop_commands_wait_for_complete_speech() {
         assert!(launch_with_catalog_state(phrase, false, None).is_none());
     }
     assert!(desktop_command("do not go to workspace two").is_none());
+}
+
+#[test]
+fn ax_skip_covers_named_click_and_rejects_trailing_launch() {
+    use buadive_core::SteerEvent;
+    use buadive_uia::{Rect, UiNode, UiSnapshot};
+    let mut snap = UiSnapshot::default();
+    snap.nodes.push(UiNode {
+        id: "e56".into(),
+        role: "btn".into(),
+        name: "Show details".into(),
+        rect: Rect {
+            left: 100,
+            top: 200,
+            right: 220,
+            bottom: 230,
+        },
+        is_enabled: true,
+        ..Default::default()
+    });
+    let click = SteerEvent::voice_final("click Show details", 3);
+    assert!(early_launch(&click, None).is_none());
+    assert!(
+        should_skip_screenshot_for_ax(&click, &snap, None),
+        "unique named click should skip screenshot"
+    );
+
+    let open_and_click = SteerEvent::voice_final("Open Google Chrome and click Send", 6);
+    let launch = early_launch(&open_and_click, None).expect("open chrome");
+    assert!(launch.has_trailing_clause);
+    assert!(
+        !should_skip_screenshot_for_ax(&open_and_click, &snap, None),
+        "trailing click clause must keep the screenshot"
+    );
+
+    let just_open = SteerEvent::voice_final("Open Calculator", 2);
+    assert!(should_skip_screenshot_for_ax(&just_open, &snap, None));
 }

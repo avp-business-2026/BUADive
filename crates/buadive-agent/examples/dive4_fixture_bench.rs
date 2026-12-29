@@ -173,6 +173,7 @@ fn run_trial(case: &str, trial: usize) -> Result<serde_json::Value> {
                     args: &args,
                     bound_window: None,
                     current_window: None,
+                    goal_id: 0,
                     consequential_authorized: false,
                 });
                 if verdict == GateVerdict::Allow {

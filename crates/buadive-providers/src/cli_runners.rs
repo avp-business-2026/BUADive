@@ -347,31 +347,54 @@ pub async fn run_byok_turn(
 
     let raw_text = match kind {
         ProviderKind::FreebuffByok => crate::freebuff::send(byok, req, &[]).await?.0,
-        ProviderKind::OpenAiByok => {
-            if byok.openai_api_key.trim().is_empty() {
-                return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
-            }
-            let base = if byok.openai_base_url.trim().is_empty() {
-                "https://api.openai.com/v1"
+        ProviderKind::OpenAiByok | ProviderKind::XaiByok => {
+            let (key, base) = if *kind == ProviderKind::XaiByok {
+                let key = byok.xai_api_key.trim();
+                if key.is_empty() {
+                    return Err(anyhow!("xAI API key is empty — set it in Settings"));
+                }
+                (key, byok.xai_base())
             } else {
-                byok.openai_base_url.trim_end_matches('/')
+                let key = byok.openai_api_key.trim();
+                if key.is_empty() {
+                    return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
+                }
+                let base = if byok.openai_base_url.trim().is_empty() {
+                    "https://api.openai.com/v1"
+                } else {
+                    byok.openai_base_url.trim_end_matches('/')
+                };
+                (key, base)
             };
             let mut user_parts = vec![json!({ "type": "text", "text": req.prompt })];
             for img in &req.images {
+                let detail = if *kind == ProviderKind::XaiByok { "high" } else { "auto" };
                 user_parts.push(json!({
                     "type": "image_url",
-                    "image_url": { "url": format!("data:{};base64,{}", img.mime_type, img.base64_data) }
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", img.mime_type, img.base64_data),
+                        "detail": detail,
+                    }
                 }));
             }
-            let body = json!({
+            let mut body = json!({
                 "model": req.model,
                 "messages": [
                     { "role": "system", "content": req.system_prompt },
                     { "role": "user", "content": user_parts }
                 ],
-                "temperature": 0.1
             });
-            let key = byok.openai_api_key.trim();
+            if *kind == ProviderKind::XaiByok {
+                let m = req.model.to_ascii_lowercase();
+                if !m.contains("non-reasoning")
+                    && !m.contains("non_reasoning")
+                    && !m.contains("noreasoning")
+                {
+                    body["reasoning_effort"] = json!("low");
+                }
+            } else {
+                body["temperature"] = json!(0.1);
+            }
             let resp = http
                 .post(format!("{}/chat/completions", base))
                 .bearer_auth(key)
@@ -502,16 +525,30 @@ pub async fn test_byok_connection(
         .build()?;
 
     match kind {
-        ProviderKind::OpenAiByok => {
-            let key = byok.openai_api_key.trim();
-            if key.is_empty() {
-                return Err(anyhow!("Enter an OpenAI API key first"));
-            }
-            let base = if byok.openai_base_url.trim().is_empty() {
-                "https://api.openai.com/v1"
+        ProviderKind::OpenAiByok | ProviderKind::XaiByok => {
+            let (key, base, empty_msg, default_ping) = if *kind == ProviderKind::XaiByok {
+                (
+                    byok.xai_api_key.trim(),
+                    byok.xai_base(),
+                    "Enter an xAI API key first",
+                    buadive_core::XAI_DEFAULT_FAST_MODEL,
+                )
             } else {
-                byok.openai_base_url.trim_end_matches('/')
+                let base = if byok.openai_base_url.trim().is_empty() {
+                    "https://api.openai.com/v1"
+                } else {
+                    byok.openai_base_url.trim_end_matches('/')
+                };
+                (
+                    byok.openai_api_key.trim(),
+                    base,
+                    "Enter an OpenAI API key first",
+                    "gpt-4.1-mini",
+                )
             };
+            if key.is_empty() {
+                return Err(anyhow!(empty_msg));
+            }
             let resp = http
                 .get(format!("{}/models", base))
                 .bearer_auth(key)
@@ -530,15 +567,25 @@ pub async fn test_byok_connection(
             }
             // Some OpenAI-compatible gateways disable GET /models; fallback to a 1-token ping
             if status.as_u16() == 404 || status.as_u16() == 405 {
-                let ping_model = if model.trim().is_empty() { "gpt-4.1-mini" } else { model.trim() };
+                let ping_model = if model.trim().is_empty() { default_ping } else { model.trim() };
+                let mut ping = json!({
+                    "model": ping_model,
+                    "max_tokens": 1,
+                    "messages": [{ "role": "user", "content": "ok" }]
+                });
+                if *kind == ProviderKind::XaiByok {
+                    let m = ping_model.to_ascii_lowercase();
+                    if !m.contains("non-reasoning")
+                        && !m.contains("non_reasoning")
+                        && !m.contains("noreasoning")
+                    {
+                        ping["reasoning_effort"] = json!("low");
+                    }
+                }
                 let r2 = http
                     .post(format!("{}/chat/completions", base))
                     .bearer_auth(key)
-                    .json(&json!({
-                        "model": ping_model,
-                        "max_tokens": 1,
-                        "messages": [{ "role": "user", "content": "ok" }]
-                    }))
+                    .json(&ping)
                     .send()
                     .await?;
                 if r2.status().is_success() {

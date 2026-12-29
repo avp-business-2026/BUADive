@@ -4,6 +4,7 @@ pub mod apps;
 mod caption;
 pub mod clipboard;
 pub mod cv_watch;
+pub mod frame_ring;
 pub mod input;
 pub mod lens;
 pub mod overlay;
@@ -16,9 +17,10 @@ mod placement;
 pub mod screenshot;
 pub mod som;
 pub mod typography;
+pub mod user_input_wins;
 
 pub use annotate::{clear_screen_annotations, show_screen_annotations, AnnotationItem};
-pub use apps::{AppCatalog, FileEntry, InstalledApp};
+pub use apps::{is_restricted_system_path, AppCatalog, FileEntry, InstalledApp};
 #[cfg(unix)]
 pub use caption::{clear_caption, reading_time, show_caption, stream_caption};
 pub use clipboard::{
@@ -29,6 +31,12 @@ pub use cv_watch::{
     capture_cv_frame, capture_cv_region, wait_for_visual_transition,
     wait_for_visual_transition_cancellable, CropFrameMeta, CvTransitionReport, FrameDelta,
     LumaFrame,
+};
+pub use frame_ring::{ensure_frame_ring_running, FrameRing, RingFrame};
+pub use user_input_wins::{
+    clear_escape_double_tap, clear_physical_pause, escape_double_tap_stop, is_synthetic_activity_active,
+    mark_synthetic_activity, note_escape_edge, note_physical_input, physical_input_pause_active,
+    physical_pause_remaining_ms, poll_cursor_as_physical, take_physical_pause_started,
 };
 pub use input::{
     catmull_rom_resample, compute_eased_relative_steps, compute_relative_drag_steps,
@@ -49,6 +57,8 @@ pub use screenshot::{
     capture_snippet_sized, RawBgraFrame, ScreenResolution, ScreenshotResult, ScreenshotScope,
     SnippetResult,
 };
+#[cfg(target_os = "macos")]
+pub use screenshot::{can_record_screen, request_screen_recording};
 pub use som::{
     apply_set_of_mark, candidates_to_number_annotations, format_som_legend, stamp_set_of_mark_jpeg,
     stamp_set_of_mark_on_pixmap, SomCandidate, MAX_SOM_BADGES,

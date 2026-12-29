@@ -31,9 +31,12 @@ pub mod prompt;
 pub mod reflex_guard;
 pub mod sandbox;
 pub mod settle;
+pub mod skydive_verbs;
 pub mod task_record;
 pub mod thought_spec;
 pub mod tictactoe;
+pub mod stale_screen;
+pub mod utterance_gate;
 pub mod verify;
 
 pub use arena::{run_dive_arena, ArenaReport, ArenaScenarioOutcome};

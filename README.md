@@ -44,7 +44,11 @@ This requests priority processing for supported Codex models and can use more cr
 
 Open **Settings → Providers → + Add provider**. Choose Codex, Claude or Antigravity, name the account, then choose **Sign in**. The vendor CLI opens its own login window. Select **Default** to return to the login you already use on this PC. Each named account has a separate CLI directory, model and reasoning effort.
 
-For an API connection, choose **OpenAI compatible**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file. Keep that file private.
+For an API connection, choose **OpenAI compatible**, **xAI / Grok API**, **Anthropic** or **Gemini**. Set the model ID, endpoint and key in **Model**, then choose **Test API**. API keys are saved in the local configuration file (owner-only permissions on Linux and macOS). Keep that file private.
+
+#### xAI / Grok API (vision)
+
+Distinct from the **Grok (CLI)** subscription provider (no vision). In **Settings → Providers**, pick **xAI Grok**, paste your `XAI_API_KEY`, leave the endpoint at `https://api.x.ai/v1` (or `https://api.grok.com/v1`). The fast default is **Grok 4.20 Fast** (`grok-4.20-0309-non-reasoning`); switch to **Grok 4.7** at **Low** effort when you need more reasoning. Any live model id from the xAI catalog can be typed in.
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 
@@ -162,6 +166,27 @@ Voice commands leave out videos and other sound playing on the Mac. To leave out
 
 What differs on a Mac: the notch sits at the top of the main display, below the camera housing if there is one. Clicking the menu bar icon toggles the mic, and right-clicking it opens or quits the app. **Close to tray** is called **Close to menu bar**. Settings live in `~/Library/Application Support/BUADive-Computer`. A click that Accessibility can't perform moves the pointer and puts it back. Shortcuts are typed by key position on a US layout.
 
+Every spoken or typed command is appended to a human-readable log at `~/Library/Application Support/BUADive-Computer/logs/commands.log` (rotated near 5 MB). Each block records the transcript (including partials that triggered planning), parsed goal, provider/model, actions (local fast-path vs streamed) with results, and final success/failure with duration. API keys are never written.
+
+### Wake word → start listening (macOS / Linux)
+
+A wake-word script (for example “Hey Friday”) can open the mic without toggling it off:
+
+```sh
+# If BUA Dive is already running, start listening (does not toggle off)
+buadive control listen
+
+# Or start the app and listen (also asks a running copy to listen)
+buadive --listen
+# same as:
+buadive gui --listen
+
+# Typical wake-word one-liner
+buadive control listen 2>/dev/null || buadive --listen
+```
+
+Other control actions: `buadive control toggle-mic`, `buadive control stop`, `buadive control lens`.
+
 ## Install on Linux
 
 See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime packages, Wayland permissions, X11 setup and compositor shortcuts. After installing the dependencies, run `cargo build --release --locked -p buadive-app` and `./scripts/install-linux.sh` from the repository root. Start **BUA Dive** from the app launcher. On Wayland configure a **Stop** binding if your compositor reserves global shortcuts.
@@ -233,7 +258,15 @@ On a Mac, `cargo build --locked --release --workspace` and `cargo test --locked 
 
 Run `.\scripts\package.ps1` from the repository root to create `target\release\BUA-Dive-Setup.exe`. Keep that filename when distributing it. Running `buadive.exe` directly starts the portable version.
 
-On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution.
+On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Ad-hoc builds get a new code signature each time, so macOS Accessibility / Screen Recording grants are wiped — sign with a stable identity to keep TCC grants:
+
+```sh
+BUADIVE_SIGN_IDENTITY='Apple Development: Your Name (TEAMID)' ./scripts/package-mac.sh
+# legacy alias also works:
+SIGN_IDENTITY='Developer ID Application: …' ./scripts/package-mac.sh
+```
+
+The app bundle id is `com.buadive.app` (`scripts/Info.plist`). Set `NOTARY_PROFILE` as well when notarizing for distribution.
 
 For a stable release, update the workspace version and lockfile, push to main, then run [Publish BUA Dive](https://github.com/AliSharjeell/BUADive/actions/workflows/windows-release.yml) from main. This manual workflow tests the workspace, builds the Windows installer and creates a GitHub release tagged with the executable version. [Publish BUA Dive for macOS](https://github.com/AliSharjeell/BUADive/actions/workflows/macos-release.yml) then builds the Mac app and adds it to that release, so a failed Mac build never blocks Windows. Run it by hand to retry. Pushing commits alone does not publish anything. The public updater needs a stable release with those exact asset names and GitHub's SHA-256 digest. A private repository or an empty release list shows “No public release yet”.
 

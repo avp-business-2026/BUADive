@@ -1,16 +1,20 @@
 use crate::agenda::{self, Change, Paused};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
-use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
+use crate::gate::{
+    is_close_all_or_quit_hotkey, single_tab_close_hotkey, ActionKey, DispatchCheck, ExecutionGate,
+    GateVerdict, WindowBinding,
+};
 use crate::lens_flow::resolve_lens_selection;
 use crate::prepare::SessionPreparer;
 use crate::task_record::{SendAuthVerdict, TaskRecord};
 use crate::verify::VerificationTracker;
 use anyhow::Result;
 use buadive_core::{
-    diagnose_provider_error, diagnose_slow_turn, fnv1a_64, AppConfig, AttemptOutcome, AttemptSpan,
-    CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, RunTrace, SteerEvent,
-    SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore, VerificationState,
+    diagnose_provider_error, diagnose_slow_turn, fnv1a_64, ActionSource, AppConfig, AttemptOutcome,
+    AttemptSpan, CommandLogEntry, CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry,
+    RunTrace, SteerEvent, SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore,
+    VerificationState,
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
@@ -411,6 +415,27 @@ impl AgentHarness {
             &input.text, cfg.provider.id(), &cfg.model, cfg.reasoning_effort.as_str(),
         )), 0));
         *guard_run_id.write() = Some(run_id.clone());
+        let mut cmd_log = Some(CommandLogEntry::begin(
+            &input.text,
+            cfg.provider.id(),
+            &cfg.model,
+            &input.text,
+        ));
+        if input.is_final {
+            if let Some(log) = cmd_log.as_mut() {
+                log.timing("speech-final");
+            }
+        } else if let Some(log) = cmd_log.as_mut() {
+            log.partial_chunk(&input.text);
+            log.timing("partial-speculate");
+        }
+        let mut speculative_partial: Option<String> = if input.is_final {
+            None
+        } else {
+            Some(input.text.clone())
+        };
+        // Keep a continuous frame ring warm for stale-screen checks (off critical path).
+        buadive_cursor::ensure_frame_ring_running();
         let attempt_id = self.traces.start_attempt(
             &run_id,
             CorrelationIds {
@@ -526,6 +551,9 @@ impl AgentHarness {
             });
         }
         let mut exec_gate = ExecutionGate::new();
+        let mut goal_id = input.utterance.unwrap_or(input.revision).max(1);
+        exec_gate.begin_goal(goal_id);
+        let mut accessibility_blocked = false;
         if last_snap.is_some() {
             exec_gate.note_dom_refreshed();
         }
@@ -616,9 +644,13 @@ impl AgentHarness {
         let mut last_tool_sig = String::new();
         let mut repeat_count = 0usize;
         let mut recovery_note = String::new();
+        // After blocking one unsolicited System Settings / Privacy open, replan once with a
+        // "Accessibility is granted" note — never open Settings as a recovery loop.
+        let mut settings_replan_done = false;
         let mut needs_visual_verify = false;
         let mut verify_passes = 0usize;
-        const MAX_VISUAL_VERIFY_PASSES: usize = 2;
+        // Cap visual verify turns — each pass is a full model round-trip (~1–3s).
+        const MAX_VISUAL_VERIFY_PASSES: usize = 1;
         let mut final_success = false;
         let mut final_quiet = false;
         #[cfg(target_os = "linux")]
@@ -1008,6 +1040,12 @@ impl AgentHarness {
             }
             steps_taken += 1;
             let step = offset + steps_taken;
+            if let Some(log) = cmd_log.as_mut() {
+                // Every partial chunk that reaches a planning round is recorded for the command log.
+                if !input.is_final {
+                    log.partial_chunk(&input.text);
+                }
+            }
             if self.hub.is_cancelled() {
                 final_summary = "Cancelled by user.".into();
                 self.traces.push_event(
@@ -1145,25 +1183,112 @@ impl AgentHarness {
                         transition = Some(change);
                         continue 'planning;
                     }
+                    let was_partial = !input.is_final;
+                    let prev_text = input.text.clone();
                     self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                    // Same-utterance partial→final often skips agenda::route; still drop bad speculation.
+                    if was_partial && ev.is_final {
+                        if let Some(prev) = speculative_partial.take() {
+                            let check = if prev.is_empty() { prev_text.as_str() } else { prev.as_str() };
+                            if !crate::stale_screen::speculation_still_valid(check, &input.text) {
+                                goal_id = goal_id.wrapping_add(1).max(1);
+                                exec_gate.begin_goal(goal_id);
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("speculation discarded — final transcript differs (drain)");
+                                }
+                            }
+                        } else if !crate::stale_screen::speculation_still_valid(&prev_text, &input.text) {
+                            goal_id = goal_id.wrapping_add(1).max(1);
+                            exec_gate.begin_goal(goal_id);
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("speculation discarded — final transcript differs (drain)");
+                            }
+                        }
+                    } else if !ev.is_final {
+                        speculative_partial = Some(ev.text.clone());
+                    }
                 }
             }
-            // Wait locally for a missing object instead of sending an incomplete drawing
-            // prompt and burning model turns inspecting an unchanged window.
+            // Default: wait for end-of-utterance before planning. Real-time may break early only
+            // for unambiguous open_app/open_url local fast-paths. Also wait for unfinished objects
+            // / competing menu scopes as before.
             while matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial)
-                && (agenda::unfinished_request(&input.text)
+                && (
+                    agenda::unfinished_request(&input.text)
                     || (!input.is_final && last_snap.as_ref().is_some_and(|s|
-                        crate::local::competing_menu_scopes(&input.text, s)))) {
+                        crate::local::competing_menu_scopes(&input.text, s)))
+                    || (!input.is_final && {
+                        let early = crate::local::early_launch(&input, Some(&self.executor.apps));
+                        let realtime_open = cfg.realtime_mode
+                            && early.as_ref().is_some_and(|a| {
+                                crate::utterance_gate::is_unambiguous_open_fast_path(a.tool, &a.args)
+                            });
+                        !realtime_open
+                    })
+                )
+            {
                 self.live_status.write().activity = Activity::Watching;
                 tokio::select! {
                     biased;
                     _ = self.hub.cancelled() => continue 'planning,
                     Some(ev) = next_user_intent(steer_rx, &input) => {
+                        if crate::utterance_gate::is_noise_utterance(&ev.text) && !ev.is_final {
+                            continue;
+                        }
+                        if crate::utterance_gate::is_correction_prefix(&ev.text) {
+                            goal_id = goal_id.wrapping_add(1).max(1);
+                            exec_gate.begin_goal(goal_id);
+                            self.hub.bump_intent_generation();
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("correction — cancelled pending actions from prior goal");
+                                log.update_goal(&ev.text);
+                            }
+                            transition = Some(Change::Replace(ev.clone()));
+                            continue 'planning;
+                        }
                         if let Some(change) = agenda::route(&input, &ev) {
+                            if matches!(
+                                change,
+                                Change::Replace(_)
+                                    | Change::Interrupt(_)
+                                    | Change::Discard
+                                    | Change::Stop
+                                    | Change::DropPrevious
+                                    | Change::DropOriginal
+                            ) {
+                                goal_id = goal_id.wrapping_add(1).max(1);
+                                exec_gate.begin_goal(goal_id);
+                                self.hub.bump_intent_generation();
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("new utterance — discarded stale plan/stream");
+                                    log.update_goal(&ev.text);
+                                }
+                            }
                             transition = Some(change);
                             continue 'planning;
                         }
                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                        if !ev.is_final {
+                            speculative_partial = Some(ev.text.clone());
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.partial_chunk(&ev.text);
+                            }
+                        }
+                        if ev.is_final {
+                            if let Some(prev) = speculative_partial.take() {
+                                if !crate::stale_screen::speculation_still_valid(&prev, &input.text) {
+                                    goal_id = goal_id.wrapping_add(1).max(1);
+                                    exec_gate.begin_goal(goal_id);
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded("speculation discarded — final transcript differs");
+                                    }
+                                }
+                            }
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.update_goal(&input.text);
+                                log.timing("speech-final");
+                            }
+                        }
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_millis(3000)) => {
                         if !input.is_final && last_snap.as_ref().is_some_and(|s|
@@ -1171,9 +1296,61 @@ impl AgentHarness {
                             final_summary = "Which of the matching controls should I open?".into();
                             break 'planning;
                         }
+                        // Still mid-utterance and not a realtime open — keep waiting.
+                        if !input.is_final && !cfg.realtime_mode {
+                            continue;
+                        }
                         break;
                     },
                 }
+            }
+            if crate::utterance_gate::is_noise_utterance(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "ignored (noise)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("noise", "ignored (noise)");
+                }
+                break 'planning;
+            }
+            if crate::utterance_gate::is_correction_prefix(&input.text)
+                && !crate::utterance_gate::correction_has_replacement_goal(&input.text)
+                && input.is_final
+                && last_action_report.is_empty()
+            {
+                // Standalone protest with no in-flight work — log ignored (correction).
+                final_success = true;
+                final_summary = "ignored (correction)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("correction", "ignored (correction)");
+                }
+                break 'planning;
+            }
+            if crate::utterance_gate::is_non_imperative_fragment(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "ignored (non-imperative)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("non-imperative", "ignored (non-imperative)");
+                }
+                break 'planning;
+            }
+            if crate::utterance_gate::is_incomplete_open_fragment(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "ignored (incomplete)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("incomplete", "ignored (incomplete)");
+                }
+                break 'planning;
+            }
+            if accessibility_blocked {
+                // Keep reading the flag so AX-failure assignments are not dead writes.
+                final_success = false;
+                final_summary = if crate::utterance_gate::accessibility_permission_missing() {
+                    crate::utterance_gate::ACCESSIBILITY_HELP.into()
+                } else {
+                    "Blocked opening System Settings during an Accessibility recovery loop."
+                        .into()
+                };
+                break 'planning;
             }
             let dom_len = dom_steers.len();
             for ev in dom_steers.into_iter().skip(dom_len.saturating_sub(2)) {
@@ -1310,6 +1487,9 @@ impl AgentHarness {
                         self.hub.request_cancel();
                         let _ = emergency_release_all_inputs();
                         final_summary = "Cancelled by user.".into();
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("correction/cancel — no actions");
+                        }
                         break;
                     }
                     ControllerDecision::AnswerStatus => {
@@ -1318,6 +1498,23 @@ impl AgentHarness {
                         self.traces.push_event(
                             &run_id,
                             TraceEvent::new(step, TraceEventKind::LocalDecision, "Status report", &final_summary),
+                        );
+                        break;
+                    }
+                    ControllerDecision::Clarify { message } => {
+                        final_success = true;
+                        final_summary = message.clone();
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("correction/cancel — no actions");
+                        }
+                        self.traces.push_event(
+                            &run_id,
+                            TraceEvent::new(
+                                step,
+                                TraceEventKind::LocalDecision,
+                                "Correction / clarify (no action)",
+                                message,
+                            ),
                         );
                         break;
                     }
@@ -1461,7 +1658,36 @@ impl AgentHarness {
                 } else { (direct, false) };
                 #[cfg(not(target_os = "linux"))]
                 let jev_route = false;
+                // Unambiguous local open/quit must not wait on cloud ensure_ready (~600ms).
+                let model_independent_local = direct.as_ref().is_some_and(|a| {
+                    crate::utterance_gate::is_model_independent_fast_path(a.tool, &a.args)
+                        && !a.has_trailing_clause
+                });
+                if model_independent_local && !model_ready {
+                    // Warm in the background; do not block first-action.
+                    let warm_p = providers.clone();
+                    let warm_kind = cfg.provider.clone();
+                    let warm_model = cfg.model.clone();
+                    let warm_effort = cfg.reasoning_effort;
+                    let warm_ttl = readiness_ttl;
+                    let warm_fast = cfg.codex_fast_enabled();
+                    let warm_api = cfg.api().clone();
+                    tokio::spawn(async move {
+                        let _ = warm_p
+                            .ensure_ready(
+                                &warm_kind,
+                                &warm_api,
+                                &warm_model,
+                                warm_effort,
+                                warm_fast,
+                                warm_ttl,
+                                ready_reply,
+                            )
+                            .await;
+                    });
+                }
                 if !model_ready
+                    && !model_independent_local
                     && (direct.is_some() || live_board
                         || crate::bot::requested(&input.text)
                         || crate::tictactoe::requested(&input.text))
@@ -1624,6 +1850,49 @@ impl AgentHarness {
                 if let Some(launch) = direct {
                     let tool = launch.tool;
                     let mut args = launch.args;
+                    sanitize_hotkey_args_for_goal(&input.text, tool, &mut args);
+                    if !crate::utterance_gate::allow_partial_action(&input, cfg.realtime_mode, tool, &args)
+                    {
+                        // Wait for the final transcript before local non-open or non-realtime actions.
+                        round = round.saturating_sub(1);
+                        continue 'planning;
+                    }
+                    if crate::utterance_gate::should_block_unsolicited_system_settings(
+                        tool,
+                        &args,
+                        &input.text,
+                    ) {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("blocked unsolicited System Settings / Privacy open");
+                        }
+                        if !settings_replan_done {
+                            recovery_note =
+                                crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                            settings_replan_done = true;
+                            round = round.saturating_sub(1);
+                            continue 'planning;
+                        }
+                        final_success = false;
+                        final_summary = if crate::utterance_gate::accessibility_permission_missing()
+                        {
+                            crate::utterance_gate::ACCESSIBILITY_HELP.into()
+                        } else {
+                            "Blocked opening System Settings — Accessibility is granted; continue the original goal."
+                                .into()
+                        };
+                        break 'planning;
+                    }
+                    if crate::utterance_gate::requires_quit_or_window_close_confirm(tool, &args)
+                        && cfg.confirm_dialog_enabled
+                        && !crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                    {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("quit/close-window requires confirmation — not authorized by goal");
+                        }
+                        final_success = false;
+                        final_summary = "Closing an app or multi-tab window needs an explicit quit/close-app request (or confirmation).".into();
+                        break 'planning;
+                    }
                     if tool == "type_text" {
                         if let Some(snap) = &last_snap {
                             if let Err(reason) = controller::bind_reply_draft(&input.text, snap, &mut args) {
@@ -1696,20 +1965,119 @@ impl AgentHarness {
                     {
                         continue;
                     }
+                    // Pause BEFORE commit so open_app isn't stamped then skipped and
+                    // later rejected as a semantic duplicate (pause-after-commit-drops-open_app).
+                    if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                        final_success = false;
+                        final_summary = msg;
+                        break 'planning;
+                    }
+                    if buadive_cursor::escape_double_tap_stop() {
+                        buadive_cursor::clear_escape_double_tap();
+                        final_summary = "Stopped (Esc twice).".into();
+                        break 'planning;
+                    }
+                    // Protected-app quit still uses Confirm on the local fast-path.
+                    if crate::utterance_gate::requires_quit_or_window_close_confirm(tool, &args)
+                        && cfg.confirm_dialog_enabled
+                        && crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                    {
+                        if let Some(label) =
+                            self.executor.approval_label(tool, &args, last_snap.as_ref())
+                        {
+                            if let Some(ref handler) = self.confirm_handler {
+                                let h = Arc::clone(handler);
+                                let action_lbl = crate::executor::action_caption(tool, &args);
+                                let win_title = last_snap
+                                    .as_ref()
+                                    .map(|s| s.window.title.clone())
+                                    .unwrap_or_else(|| label.clone());
+                                let detail = args.to_string();
+                                let approved = tokio::task::spawn_blocking(move || {
+                                    h(&action_lbl, &win_title, &detail)
+                                })
+                                .await
+                                .unwrap_or(false);
+                                if !approved {
+                                    final_success = false;
+                                    final_summary = format!(
+                                        "Blocked consequential action '{tool}' — denied in Confirm dialog."
+                                    );
+                                    break 'planning;
+                                }
+                            }
+                        }
+                    }
+                    let local_ready = model_ready
+                        || crate::utterance_gate::is_model_independent_fast_path(tool, &args);
                     let verdict = exec_gate.check_and_commit(&DispatchCheck {
                         key: local_key,
                         action_cancel_generation: cancel_epoch,
                         current_cancel_generation: self.hub.cancel_epoch(),
                         action_dom_generation: exec_gate.dom_generation(),
-                        provider_ready: model_ready,
+                        provider_ready: local_ready,
                         tool,
                         args: &args,
                         bound_window: bound.as_ref(),
                         current_window: current.as_ref(),
+                        goal_id,
                         consequential_authorized: false,
                     });
+                    if matches!(
+                        verdict,
+                        GateVerdict::RejectStaleGoal { .. }
+                            | GateVerdict::RejectDestructiveQuota { .. }
+                            | GateVerdict::RejectSemanticDuplicate(_)
+                            | GateVerdict::RejectDuplicate(_)
+                    ) {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded(&format!("gate rejected local {tool}: {verdict:?}"));
+                        }
+                        continue;
+                    }
                     if verdict != GateVerdict::Allow {
                         continue;
+                    }
+                    if crate::stale_screen::needs_screen_guard(tool, &args) {
+                        let plan_snap = last_snap.clone();
+                        let plan_ring = buadive_cursor::FrameRing::global().latest();
+                        let plan_wc = plan_snap.is_some() as u32;
+                        let live_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                        let live_ring = buadive_cursor::FrameRing::global().latest();
+                        let live_wc = self
+                            .executor
+                            .uia
+                            .list_windows()
+                            .await
+                            .ok()
+                            .map(|w| w.len() as u32)
+                            .unwrap_or(live_snap.is_some() as u32);
+                        let stale = crate::stale_screen::guard_action(
+                            cfg.stale_screen_guard,
+                            tool,
+                            &args,
+                            plan_snap.as_ref(),
+                            live_snap.as_ref(),
+                            plan_ring.as_ref().map(|r| &r.frame),
+                            live_ring.as_ref().map(|r| &r.frame),
+                            plan_wc.max(1),
+                            live_wc,
+                        );
+                        if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded(&format!(
+                                    "stale-screen guard: {} — re-observe, no blind retry",
+                                    reason.as_str()
+                                ));
+                            }
+                            last_snap = live_snap.or(self.executor.uia.snapshot_foreground(90).await.ok());
+                            if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
+                            continue;
+                        }
+                        if live_snap.is_some() {
+                            last_snap = live_snap;
+                            exec_gate.note_dom_refreshed();
+                        }
                     }
                     if !first_dispatch_recorded {
                         first_dispatch_recorded = true;
@@ -1725,6 +2093,9 @@ impl AgentHarness {
                             AttemptSpan::record_earliest(&mut s.gate_decision_ms, d_ms);
                             AttemptSpan::record_earliest(&mut s.native_input_ms, d_ms);
                         });
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.timing("first-action");
+                        }
                     }
                     local_actions_count += 1;
                     {
@@ -1737,6 +2108,9 @@ impl AgentHarness {
                     }
                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ToolCall,
                         format!("Local · {tool}"), "").with_tool(tool, args.clone()));
+                    if let Some(log) = cmd_log.as_mut() {
+                        log.action(tool, &args, ActionSource::LocalFastPath);
+                    }
                     // Standalone local mini-actions (scroll, pause/play, hotkey, direct click with no
                     // trailing clause) don't need a 400-700ms post-action CV+UIA capture — finish in ~15-35ms!
                     // Race against live Stop or mid-action hard interruption (Discard/Replace/Interrupt)
@@ -1927,9 +2301,7 @@ impl AgentHarness {
                                 }
                             }
                             #[cfg(not(target_os = "linux"))]
-                            let mut redirected = if verified_scroll {
-                                !crate::local::is_scroll_command(&input.text)
-                            } else { has_trailing || local_steered_in_flight || tool == "scroll" };
+                            let mut redirected = false;
                             #[cfg(target_os = "linux")]
                             let mut redirected = false;
                             while let Ok(ev) = steer_rx.try_recv() {
@@ -1947,19 +2319,32 @@ impl AgentHarness {
                                     redirected = true;
                                 }
                             }
-                            #[cfg(target_os = "linux")]
                             {
-                                // Partial launches conservatively assume more speech will follow.
-                                // Only retire that assumption if the finalized command is exactly
-                                // the single action we already performed.
+                                // Partial launches may assume more speech will follow. Retire that
+                                // when the finalized (or already-complete) command is exactly the
+                                // single action we performed — otherwise macOS used to keep the LLM
+                                // turn alive and stream a duplicate open_app / hotkey.
+                                #[cfg(target_os = "linux")]
                                 let confirmed_launch = started_on_partial && input.is_final && !has_more
                                     && !local_steered_in_flight && !redirected
                                     && crate::local::early_launch(&input, Some(&self.executor.apps))
                                         .is_some_and(|a| !a.has_trailing_clause && a.tool == tool && a.args == args);
+                                #[cfg(not(target_os = "linux"))]
+                                let confirmed_launch = !local_steered_in_flight && !redirected
+                                    && (!has_trailing
+                                        || crate::local::early_launch(&input, Some(&self.executor.apps))
+                                            .is_some_and(|a| {
+                                                !a.has_trailing_clause && a.tool == tool && a.args == args
+                                            }));
                                 redirected |= if verified_scroll {
-                                    !jev_route && !crate::local::is_scroll_command(&input.text)
+                                    #[cfg(target_os = "linux")]
+                                    { !jev_route && !crate::local::is_scroll_command(&input.text) }
+                                    #[cfg(not(target_os = "linux"))]
+                                    { !crate::local::is_scroll_command(&input.text) }
                                 } else {
-                                    (has_trailing && !confirmed_launch) || local_steered_in_flight || tool == "scroll"
+                                    (has_trailing && !confirmed_launch)
+                                        || local_steered_in_flight
+                                        || tool == "scroll"
                                 };
                             }
                             if redirected {
@@ -1991,8 +2376,32 @@ impl AgentHarness {
                         }
                         Err(e) => {
                             self.live_status.write().action_flash = None;
+                            let err = e.to_string();
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
-                                "Local action failed", e.to_string()).with_duration(local_started.elapsed().as_millis() as u64));
+                                "Local action failed", &err).with_duration(local_started.elapsed().as_millis() as u64));
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.result_err(&err);
+                            }
+                            if crate::utterance_gate::looks_like_accessibility_error(&err) {
+                                if crate::utterance_gate::accessibility_permission_missing() {
+                                    accessibility_blocked = true;
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded("Accessibility permission missing — stopping");
+                                    }
+                                    // Next planning iter reads `accessibility_blocked` and exits with help.
+                                    continue 'planning;
+                                }
+                                // AX is trusted — never tell the model to open Privacy Settings.
+                                if !settings_replan_done {
+                                    recovery_note =
+                                        crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE
+                                            .into();
+                                    settings_replan_done = true;
+                                }
+                                last_action_report = format!(
+                                    "Tool error (Accessibility is granted; do not open System Settings): {err}"
+                                );
+                            }
                             last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }
@@ -2277,6 +2686,22 @@ impl AgentHarness {
             #[cfg(not(target_os = "linux"))]
             let visual_board: Option<buadive_uia::Rect> = None;
             if pending_images.is_empty() {
+                // Skydive-parity: when the frontmost AX tree can ground the next action by name/id,
+                // skip attaching a screenshot (saves encode + upload on the critical path).
+                let ax_skip_image = last_snap.as_ref().is_some_and(|snap| {
+                    !needs_canvas_vision(snap, &input.text, round)
+                        && crate::local::should_skip_screenshot_for_ax(
+                            &input,
+                            snap,
+                            Some(&self.executor.apps),
+                        )
+                });
+                if ax_skip_image {
+                    if let Some(log) = cmd_log.as_mut() {
+                        log.discarded("skipped screenshot — AX-only grounding sufficient");
+                    }
+                }
+                if !ax_skip_image {
                 if let Some(ref snap) = last_snap {
                     let is_self = buadive_uia::is_self_process(&snap.window.process_name);
                     if !is_self && needs_canvas_vision(snap, &input.text, round) {
@@ -2361,6 +2786,7 @@ impl AgentHarness {
                         }
                     }
                 }
+                } // !ax_skip_image
             }
 
             if let Some([l,t,r,b]) = paper {
@@ -2383,6 +2809,13 @@ impl AgentHarness {
                 if let Some(excal_hint) = excalidraw_canvas_hint(snap) {
                     auto_shot_note.push_str(&excal_hint);
                 }
+            }
+
+            // Never consult the model on a live partial — wait for the final transcript
+            // (realtime may already have run an unambiguous local open_app/open_url above).
+            if !input.is_final {
+                round = round.saturating_sub(1);
+                continue 'planning;
             }
 
             // Build compact prompt for this step
@@ -2983,6 +3416,7 @@ impl AgentHarness {
                     | buadive_core::ProviderKind::Claude
                     | buadive_core::ProviderKind::Antigravity
                     | buadive_core::ProviderKind::OpenAiByok
+                    | buadive_core::ProviderKind::XaiByok
                     | buadive_core::ProviderKind::AnthropicByok
                     | buadive_core::ProviderKind::GeminiByok
             );
@@ -3148,6 +3582,9 @@ impl AgentHarness {
             let first_press_prefetch = last_snap
                 .as_ref()
                 .and_then(|s| crate::plan_guard::guess_first_press(&input.text, s));
+            if let Some(log) = cmd_log.as_mut() {
+                log.timing("request-sent");
+            }
             let turn_future = providers
                 .send_turn(&cfg.provider, cfg.api(), &req, Some(delta_tx));
             tokio::pin!(turn_future);
@@ -3286,6 +3723,68 @@ impl AgentHarness {
                         };
                         #[cfg(not(target_os = "linux"))]
                         let (ready, bound, current): (bool, Option<WindowBinding>, Option<WindowBinding>) = (true, None, None);
+                        let mut stream_args = s_act.step.args.clone();
+                        sanitize_hotkey_args_for_goal(&input.text, &s_act.step.tool, &mut stream_args);
+                        if !crate::utterance_gate::allow_partial_action(
+                            &input,
+                            cfg.realtime_mode,
+                            &s_act.step.tool,
+                            &stream_args,
+                        ) {
+                            continue;
+                        }
+                        if crate::utterance_gate::should_block_unsolicited_system_settings(
+                            &s_act.step.tool,
+                            &stream_args,
+                            &input.text,
+                        ) {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded(
+                                    "blocked streamed unsolicited System Settings / Privacy open",
+                                );
+                            }
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
+                            }
+                            continue;
+                        }
+                        if crate::utterance_gate::requires_quit_or_window_close_confirm(
+                            &s_act.step.tool,
+                            &stream_args,
+                        ) && (!crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                            || exec_gate.destructive_committed())
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("discarded streamed quit/close-window without confirm");
+                            }
+                            continue;
+                        }
+                        if s_act.step.tool == "list_files"
+                            && !crate::utterance_gate::goal_requests_files(&input.text)
+                        {
+                            let path = stream_args
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if path.is_empty()
+                                || path == "~"
+                                || path == "/"
+                                || buadive_cursor::is_restricted_system_path(path)
+                            {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(
+                                        "blocked exploratory list_files — goal is not about files",
+                                    );
+                                }
+                                continue;
+                            }
+                        }
+                        // Skip semantic duplicates of a local fast-path / earlier stream (e.g. open_app).
+                        if exec_gate.already_semantic(&s_act.step.tool, &stream_args) {
+                            continue;
+                        }
                         // D4.1 §4: Re-check intent generation right before streamed native dispatch!
                         if plan_revised
                             || exec_gate.check_intent_generation(
@@ -3295,6 +3794,21 @@ impl AgentHarness {
                         {
                             continue;
                         }
+                        if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                            final_summary = msg;
+                            let _ = emergency_release_all_inputs();
+                            exec_gate.on_cancel();
+                            self.hub.request_cancel();
+                            break None;
+                        }
+                        if buadive_cursor::escape_double_tap_stop() {
+                            buadive_cursor::clear_escape_double_tap();
+                            final_summary = "Stopped (Esc twice).".into();
+                            let _ = emergency_release_all_inputs();
+                            exec_gate.on_cancel();
+                            self.hub.request_cancel();
+                            break None;
+                        }
                         let verdict = exec_gate.check_and_commit(&DispatchCheck {
                             key: skey,
                             action_cancel_generation: cancel_epoch,
@@ -3302,9 +3816,10 @@ impl AgentHarness {
                             action_dom_generation: exec_gate.dom_generation(),
                             provider_ready: ready,
                             tool: &s_act.step.tool,
-                            args: &s_act.step.args,
+                            args: &stream_args,
                             bound_window: bound.as_ref(),
                             current_window: current.as_ref(),
+                            goal_id,
                             consequential_authorized: false,
                         });
                         if verdict == GateVerdict::Allow {
@@ -3314,6 +3829,9 @@ impl AgentHarness {
                             early.sent.push(s_act.step.clone());
                             stream_guard.note_dispatched(&s_act.step);
                             streamed_actions_count += 1;
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.action(&s_act.step.tool, &stream_args, ActionSource::Streamed);
+                            }
                             if !first_dispatch_recorded {
                                 first_dispatch_recorded = true;
                                 let d_ms = started.elapsed().as_millis() as u64;
@@ -3334,11 +3852,56 @@ impl AgentHarness {
                                 .with_tool(&s_act.step.tool, s_act.step.args.clone()),
                             );
                             let stream_started = Instant::now();
+                            if crate::stale_screen::needs_screen_guard(&s_act.step.tool, &stream_args)
+                            {
+                                let plan_snap = last_snap.clone();
+                                let plan_ring = buadive_cursor::FrameRing::global().latest();
+                                let live_snap =
+                                    self.executor.uia.snapshot_foreground(90).await.ok();
+                                let live_ring = buadive_cursor::FrameRing::global().latest();
+                                let live_wc = self
+                                    .executor
+                                    .uia
+                                    .list_windows()
+                                    .await
+                                    .ok()
+                                    .map(|w| w.len() as u32)
+                                    .unwrap_or(live_snap.is_some() as u32);
+                                let stale = crate::stale_screen::guard_action(
+                                    cfg.stale_screen_guard,
+                                    &s_act.step.tool,
+                                    &stream_args,
+                                    plan_snap.as_ref(),
+                                    live_snap.as_ref(),
+                                    plan_ring.as_ref().map(|r| &r.frame),
+                                    live_ring.as_ref().map(|r| &r.frame),
+                                    plan_snap.is_some() as u32,
+                                    live_wc,
+                                );
+                                if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded(&format!(
+                                            "stale-screen guard (stream): {} — skip action",
+                                            reason.as_str()
+                                        ));
+                                    }
+                                    last_snap = live_snap
+                                        .or(self.executor.uia.snapshot_foreground(90).await.ok());
+                                    if last_snap.is_some() {
+                                        exec_gate.note_dom_refreshed();
+                                    }
+                                    continue;
+                                }
+                                if live_snap.is_some() {
+                                    last_snap = live_snap;
+                                    exec_gate.note_dom_refreshed();
+                                }
+                            }
                             let streamed = self
                                 .executor
                                 .execute_batch_step(
                                     &s_act.step.tool,
-                                    &s_act.step.args,
+                                    &stream_args,
                                     last_snap.as_ref(),
                                     &cfg,
                                     !game_direction,
@@ -3751,6 +4314,38 @@ impl AgentHarness {
                             &run_id,
                             TraceEvent::new(step, TraceEventKind::ModelThought, "Plan Thought", th),
                         );
+                    }
+                    // Never accept "success" / done that claims Accessibility/permission is
+                    // missing when this run executed zero desktop actions — that is a model
+                    // hallucination (or a hard AX failure that must surface as failure).
+                    let summary_low = summary.to_ascii_lowercase();
+                    let permissionish = summary_low.contains("accessibility permission")
+                        || summary_low.contains("permission required")
+                        || summary_low.contains("permission is off")
+                        || (summary_low.contains("accessibility")
+                            && summary_low.contains("system settings"));
+                    if permissionish && steps_taken == 0 && last_action_report.is_empty() {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded(
+                                "rejected done — permission claim with zero actions",
+                            );
+                        }
+                        if !crate::utterance_gate::accessibility_permission_missing() {
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
+                                continue;
+                            }
+                            final_success = false;
+                            final_summary = format!(
+                                "Model claimed a permission blocker with no actions (Accessibility is granted). Original: {summary}"
+                            );
+                            break;
+                        }
+                        final_success = false;
+                        final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                        break;
                     }
                     // Reject empty/ellipsis placeholder done responses (e.g. model echoing "...")
                     // so they NEVER pollute session history or skip requested actions!
@@ -4285,6 +4880,68 @@ impl AgentHarness {
                     // scroll (<0.1ms), and Blender hotkey (~25ms) saves & restores the user's
                     // physical cursor immediately so the user keeps full independent cursor control!
                     for (idx, mut planned) in batch_steps.into_iter().enumerate() {
+                        sanitize_hotkey_args_for_goal(&input.text, &planned.tool, &mut planned.args);
+                        if crate::utterance_gate::should_block_unsolicited_system_settings(
+                            &planned.tool,
+                            &planned.args,
+                            &input.text,
+                        ) {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded(
+                                    "blocked planned unsolicited System Settings / Privacy open",
+                                );
+                            }
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
+                            }
+                            // Skip this step and replan — do not abort the whole goal.
+                            aborted = true;
+                            break;
+                        }
+                        if crate::utterance_gate::requires_quit_or_window_close_confirm(
+                            &planned.tool,
+                            &planned.args,
+                        ) && (!crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                            || exec_gate.destructive_committed())
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("discarded planned quit/close-window");
+                            }
+                            continue;
+                        }
+                        if planned.tool == "list_files"
+                            && !crate::utterance_gate::goal_requests_files(&input.text)
+                        {
+                            let path = planned
+                                .args
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if path.is_empty()
+                                || path == "~"
+                                || path == "/"
+                                || buadive_cursor::is_restricted_system_path(path)
+                            {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(
+                                        "blocked exploratory list_files — goal is not about files",
+                                    );
+                                }
+                                continue;
+                            }
+                        }
+                        if crate::utterance_gate::is_destructive_desktop_action(
+                            &planned.tool,
+                            &planned.args,
+                        ) && exec_gate.destructive_committed()
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("one destructive action already ran this goal");
+                            }
+                            continue;
+                        }
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -4292,7 +4949,9 @@ impl AgentHarness {
                             plan_revision: turn_plan_rev,
                             seq: step_seq,
                         };
-                        if exec_gate.already_executed(&step_key) {
+                        if exec_gate.already_executed(&step_key)
+                            || exec_gate.already_semantic(&planned.tool, &planned.args)
+                        {
                             continue;
                         }
                         if planned.tool != "done" {
@@ -4306,6 +4965,17 @@ impl AgentHarness {
                                 .as_ref()
                                 .filter(|t| t.valid)
                                 .map(|t| t.to_window_binding());
+                            if let Err(msg) = wait_out_physical_pause(&mut cmd_log, 30_000).await {
+                                final_summary = msg;
+                                aborted = true;
+                                break;
+                            }
+                            if buadive_cursor::escape_double_tap_stop() {
+                                buadive_cursor::clear_escape_double_tap();
+                                final_summary = "Stopped (Esc twice).".into();
+                                aborted = true;
+                                break;
+                            }
                             let verdict = if exec_gate.check_intent_generation(
                                 turn_intent_gen,
                                 self.hub.intent_generation(),
@@ -4326,6 +4996,7 @@ impl AgentHarness {
                                     args: &planned.args,
                                     bound_window: bound_win.as_ref(),
                                     current_window: cur_win.as_ref(),
+                                    goal_id,
                                     consequential_authorized: task_record
                                         .draft
                                         .as_ref()
@@ -4334,6 +5005,9 @@ impl AgentHarness {
                             };
                             match verdict {
                                 GateVerdict::Allow => {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.action(&planned.tool, &planned.args, ActionSource::Planned);
+                                    }
                                     // Only use speculative first_press when the page/tab has NOT
                                     // changed via an earlier streamed navigation or DOM update!
                                     if idx == 0
@@ -4364,7 +5038,18 @@ impl AgentHarness {
                                     aborted = true;
                                     break;
                                 }
-                                GateVerdict::RejectDuplicate(_) => continue,
+                                GateVerdict::RejectDuplicate(_)
+                                | GateVerdict::RejectSemanticDuplicate(_)
+                                | GateVerdict::RejectStaleGoal { .. }
+                                | GateVerdict::RejectDestructiveQuota { .. } => {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded(&format!(
+                                            "gate rejected planned {}: {verdict:?}",
+                                            planned.tool
+                                        ));
+                                    }
+                                    continue;
+                                }
                                 GateVerdict::HoldNavigationBarrier { reason }
                                 | GateVerdict::HoldAuthorizationRequired { reason }
                                 | GateVerdict::HoldUncertainDelivery { reason } => {
@@ -4904,6 +5589,50 @@ impl AgentHarness {
                         let observe_after = step_needs_observe[idx];
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
                         let action_started = Instant::now();
+                        if crate::stale_screen::needs_screen_guard(&planned.tool, &planned.args) {
+                            let plan_snap = last_snap.clone();
+                            let plan_ring = buadive_cursor::FrameRing::global().latest();
+                            let live_snap =
+                                self.executor.uia.snapshot_foreground(90).await.ok();
+                            let live_ring = buadive_cursor::FrameRing::global().latest();
+                            let live_wc = self
+                                .executor
+                                .uia
+                                .list_windows()
+                                .await
+                                .ok()
+                                .map(|w| w.len() as u32)
+                                .unwrap_or(live_snap.is_some() as u32);
+                            let stale = crate::stale_screen::guard_action(
+                                cfg.stale_screen_guard,
+                                &planned.tool,
+                                &planned.args,
+                                plan_snap.as_ref(),
+                                live_snap.as_ref(),
+                                plan_ring.as_ref().map(|r| &r.frame),
+                                live_ring.as_ref().map(|r| &r.frame),
+                                plan_snap.is_some() as u32,
+                                live_wc,
+                            );
+                            if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(&format!(
+                                        "stale-screen guard (planned): {} — skip action",
+                                        reason.as_str()
+                                    ));
+                                }
+                                last_snap = live_snap
+                                    .or(self.executor.uia.snapshot_foreground(90).await.ok());
+                                if last_snap.is_some() {
+                                    exec_gate.note_dom_refreshed();
+                                }
+                                continue;
+                            }
+                            if live_snap.is_some() {
+                                last_snap = live_snap;
+                                exec_gate.note_dom_refreshed();
+                            }
+                        }
                         let exec_res = {
                             let exec_fut = self.executor.execute_batch_step(
                                 &planned.tool,
@@ -5479,6 +6208,10 @@ impl AgentHarness {
             }
         }
 
+        if let Some(log) = cmd_log.take() {
+            log.finish(final_success, &final_summary);
+        }
+
         Ok(AgentRunOutcome {
             latest_input: input,
             run_id,
@@ -5800,9 +6533,60 @@ fn is_explicit_correction(text: &str) -> bool {
         "wait no",
         "no, ",
         "no ",
+        "not all",
+        "don't ",
+        "dont ",
     ]
     .iter()
     .any(|p| lower.starts_with(p))
+        || matches!(lower.as_str(), "stop" | "no" | "don't" | "dont" | "not all tabs")
+}
+
+/// Wait out physical-input pause (auto-resumes after idle). Logs pause/resume once.
+/// Returns Err when paused continuously longer than `max_total_ms` (harness abort).
+async fn wait_out_physical_pause(
+    cmd_log: &mut Option<buadive_core::CommandLogEntry>,
+    max_total_ms: u64,
+) -> Result<(), String> {
+    if !buadive_cursor::physical_input_pause_active() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let mut logged = false;
+    while buadive_cursor::physical_input_pause_active() {
+        if buadive_cursor::take_physical_pause_started() || !logged {
+            if let Some(log) = cmd_log.as_mut() {
+                log.discarded("paused: physical input");
+            }
+            logged = true;
+        }
+        if started.elapsed().as_millis() as u64 >= max_total_ms {
+            if let Some(log) = cmd_log.as_mut() {
+                log.discarded("paused: physical input >30s — aborting");
+            }
+            return Err("Paused by physical input for >30s — aborting run.".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if logged {
+        if let Some(log) = cmd_log.as_mut() {
+            log.discarded("resumed: physical input idle");
+        }
+    }
+    Ok(())
+}
+
+/// Remap close-all / quit hotkeys to a single-tab close when the goal is clearly one tab.
+fn sanitize_hotkey_args_for_goal(goal: &str, tool: &str, args: &mut serde_json::Value) {
+    if tool != "hotkey" {
+        return;
+    }
+    let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if crate::local::is_single_tab_close_goal(goal) && is_close_all_or_quit_hotkey(keys) {
+        args["keys"] = serde_json::Value::String(single_tab_close_hotkey());
+    }
 }
 
 fn merge_voice_clauses(existing: &str, addition: &str) -> String {
@@ -7532,7 +8316,39 @@ fn should_reject_unexecuted_done(goal: &str, summary: &str) -> bool {
         "multiply",
         "divide",
         "subtract",
+        // Imperative open/close/nav — never accept done with zero actions.
+        "open",
+        "launch",
+        "close",
+        "quit",
+        "maximize",
+        "minimize",
+        "spotlight",
+        "list",
+        "switch",
+        "focus",
+        "zoom",
     ];
+    // "already open" / bare success claims with no tools executed are still failures.
+    if [
+        "already open",
+        "already running",
+        "already focused",
+        "no action needed",
+        "nothing to do",
+        "success",
+    ]
+    .iter()
+    .any(|p| sum_low.contains(p))
+        && [
+            "open ", "launch ", "close ", "quit ", "spotlight", "go to ", "new tab", "scroll ",
+            "maximize", "minimize", "list ", "click ",
+        ]
+        .iter()
+        .any(|p| low.contains(p))
+    {
+        return true;
+    }
     let tokens: Vec<&str> = low
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
@@ -7606,9 +8422,17 @@ fn rejects_zero_action_hallucinated_done_for_action_goals() {
         "What's on screen right now?",
         "GitHub is open."
     ));
-    assert!(!should_reject_unexecuted_done(
+    assert!(should_reject_unexecuted_done(
         "Open Paint",
         "Opened Paint."
+    ));
+    assert!(should_reject_unexecuted_done(
+        "Spotlight Calculator",
+        "Calculator is already open."
+    ));
+    assert!(should_reject_unexecuted_done(
+        "In Chrome go to example.com",
+        "success"
     ));
     assert!(!should_reject_unexecuted_done(
         "Click the missing button",

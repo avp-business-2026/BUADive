@@ -22,6 +22,12 @@ impl CompanionState {
         let api = cfg.api();
         self.openai_key_edit = TextEdit::new(&api.openai_api_key);
         self.openai_url_edit = TextEdit::new(&api.openai_base_url);
+        self.xai_key_edit = TextEdit::new(&api.xai_api_key);
+        self.xai_url_edit = TextEdit::new(if api.xai_base_url.trim().is_empty() {
+            buadive_core::XAI_DEFAULT_BASE_URL
+        } else {
+            api.xai_base_url.as_str()
+        });
         self.anthropic_key_edit = TextEdit::new(&api.anthropic_api_key);
         self.anthropic_url_edit = TextEdit::new(&api.anthropic_base_url);
         self.gemini_key_edit = TextEdit::new(&api.gemini_api_key);
@@ -215,6 +221,8 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
             let pk = kind.clone();
             let name = if *kind == ProviderKind::OpenAiByok {
                 "OpenAI compatible"
+            } else if *kind == ProviderKind::XaiByok {
+                "xAI / Grok API"
             } else {
                 kind.display_name()
             };
