@@ -138,6 +138,21 @@ impl CommandLogEntry {
             .push(format!("  partial→plan: {}", redact(t)));
     }
 
+    /// Update the parsed goal when the final transcript arrives or a correction replaces it.
+    pub fn update_goal(&mut self, goal: &str) {
+        let g = redact(goal.trim());
+        if g.is_empty() {
+            return;
+        }
+        self.lines.push(format!("goal/intent (updated): {g}"));
+    }
+
+    /// Record that pending/planned/streamed work was cancelled for a new or corrected goal.
+    pub fn discarded(&mut self, reason: &str) {
+        self.lines
+            .push(format!("  cancelled/discarded: {}", redact(reason.trim())));
+    }
+
     /// Record an executed action (local fast-path or streamed).
     pub fn action(&mut self, tool: &str, args: &serde_json::Value, source: ActionSource) {
         let args_s = redact(&args.to_string());
@@ -255,6 +270,34 @@ mod tests {
         assert!(!body.contains("sk-secret-should-not-leak"));
         assert!(body.contains("final: success"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entry_logs_goal_updates_and_discards() {
+        let mut entry = CommandLogEntry::begin(
+            "Uh, open another",
+            "xai-byok",
+            "grok-test",
+            "Uh, open another",
+        );
+        entry.partial_chunk("Uh, open another");
+        entry.discarded("new utterance — discarded stale plan/stream");
+        entry.update_goal("Can you open chat?");
+        entry.discarded("correction — cancelled pending actions from prior goal");
+        entry.update_goal("No, can you open music?");
+        assert!(entry
+            .lines
+            .iter()
+            .any(|l| l.contains("cancelled/discarded: new utterance")));
+        assert!(entry
+            .lines
+            .iter()
+            .any(|l| l.contains("goal/intent (updated): Can you open chat?")));
+        assert!(entry
+            .lines
+            .iter()
+            .any(|l| l.contains("cancelled/discarded: correction")));
+        entry.closed = true;
     }
 
     #[test]

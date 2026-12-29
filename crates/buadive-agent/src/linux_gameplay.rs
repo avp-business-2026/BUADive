@@ -289,6 +289,7 @@ pub async fn play(
                                 args: &args,
                                 bound_window: Some(&bound),
                                 current_window: Some(&actual),
+                                goal_id: 0,
                                 consequential_authorized: false,
                             }) == GateVerdict::Allow,
                         "Game action blocked"

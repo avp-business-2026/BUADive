@@ -635,11 +635,16 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listeni
                     continue;
                 }
             }
+            let config = settings.read().clone();
+            // End-of-utterance by default: ignore noise and hold mid-sentence partials unless
+            // Real-time mode allows an unambiguous open_app/open_url fast-path.
+            if !buadive_agent::utterance_gate::should_start_run_for_intent(&ev, config.realtime_mode) {
+                continue;
+            }
             if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 active_session = None;
             }
             notch::wake();
-            let config = settings.read().clone();
             match runner.run_with_events(ev, config, None, active_session.as_ref(), &mut events).await {
                 Ok(outcome) => {
                     active_session = Some(outcome);

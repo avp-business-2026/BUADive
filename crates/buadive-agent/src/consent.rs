@@ -46,9 +46,25 @@ pub(crate) fn approval_label(
                 "delete" | "del" if held(&["shift"]) => Some(keys.clone()),
                 // On a Mac both names mean the same key.
                 "delete" | "del" | "backspace" | "bksp" if cmd && alt => Some(keys.clone()),
+                // Quit app / close-all tabs always need approval when confirm dialogs are on.
+                "q" if cmd => Some(keys.clone()),
+                "f4" if alt => Some(keys.clone()),
+                "w" if cmd && held(&["shift"]) => Some(keys.clone()),
+                "w" if held(&["ctrl", "control"]) && held(&["shift"]) => Some(keys.clone()),
                 _ => None,
             }
         }
+        "window_control" => matches!(
+            args.get("action").and_then(|v| v.as_str()),
+            Some("close" | "quit" | "force_quit")
+        )
+        .then(|| {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("window");
+            format!("close {title}")
+        }),
         _ => None,
     }
 }

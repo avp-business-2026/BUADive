@@ -258,7 +258,15 @@ On a Mac, `cargo build --locked --release --workspace` and `cargo test --locked 
 
 Run `.\scripts\package.ps1` from the repository root to create `target\release\BUA-Dive-Setup.exe`. Keep that filename when distributing it. Running `buadive.exe` directly starts the portable version.
 
-On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Set `SIGN_IDENTITY` and `NOTARY_PROFILE` to sign and notarize it for distribution.
+On a Mac, run `./scripts/package-mac.sh` to create `target/release/BUA-Dive-macOS-arm64.dmg` and the `.zip` that the updater downloads. Ad-hoc builds get a new code signature each time, so macOS Accessibility / Screen Recording grants are wiped — sign with a stable identity to keep TCC grants:
+
+```sh
+BUADIVE_SIGN_IDENTITY='Apple Development: Your Name (TEAMID)' ./scripts/package-mac.sh
+# legacy alias also works:
+SIGN_IDENTITY='Developer ID Application: …' ./scripts/package-mac.sh
+```
+
+The app bundle id is `com.buadive.app` (`scripts/Info.plist`). Set `NOTARY_PROFILE` as well when notarizing for distribution.
 
 For a stable release, update the workspace version and lockfile, push to main, then run [Publish BUA Dive](https://github.com/AliSharjeell/BUADive/actions/workflows/windows-release.yml) from main. This manual workflow tests the workspace, builds the Windows installer and creates a GitHub release tagged with the executable version. [Publish BUA Dive for macOS](https://github.com/AliSharjeell/BUADive/actions/workflows/macos-release.yml) then builds the Mac app and adds it to that release, so a failed Mac build never blocks Windows. Run it by hand to retry. Pushing commits alone does not publish anything. The public updater needs a stable release with those exact asset names and GitHub's SHA-256 digest. A private repository or an empty release list shows “No public release yet”.
 

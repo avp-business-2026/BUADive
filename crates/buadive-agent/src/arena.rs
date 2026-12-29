@@ -211,6 +211,7 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
         args: &json!({"url": "https://www.youtube.com/"}),
         bound_window: None,
         current_window: None,
+        goal_id: 0,
         consequential_authorized: false,
     });
     let local_ms = t0.elapsed().as_millis() as u64;
@@ -375,6 +376,7 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
         args: &json!({"name": "Send"}),
         bound_window: Some(&bound),
         current_window: Some(&bound),
+        goal_id: 0,
         consequential_authorized: ok_auth,
     });
     let no_auto_retry = matches!(
@@ -388,6 +390,7 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
             args: &json!({"name": "Send"}),
             bound_window: Some(&bound),
             current_window: Some(&bound),
+            goal_id: 0,
             consequential_authorized: true,
         }),
         GateVerdict::HoldUncertainDelivery { .. }
@@ -443,6 +446,7 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
                 args: &act.step.args,
                 bound_window: None,
                 current_window: None,
+                goal_id: 0,
                 consequential_authorized: false,
             });
             if v == GateVerdict::Allow {
@@ -468,6 +472,7 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
             args: &json!({"url": "https://www.youtube.com/"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         }),
         GateVerdict::RejectDuplicate(_)
@@ -490,6 +495,7 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
             args: &json!({"app": "calc"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         }),
         GateVerdict::RejectStaleGeneration { .. }

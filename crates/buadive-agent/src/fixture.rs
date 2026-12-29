@@ -554,6 +554,7 @@ impl Dive4Fixture {
             args: &args,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         if verdict != crate::gate::GateVerdict::Allow {

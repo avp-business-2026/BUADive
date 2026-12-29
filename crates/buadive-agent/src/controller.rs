@@ -171,7 +171,10 @@ pub fn decide_with_context(
 
     // Short corrective protests ("not all tabs", "no", "stop", "don't") must not become
     // new destructive goals — clarify / stop instead of closing or deleting anything.
-    if crate::agenda::is_standalone_protest(trimmed) {
+    if crate::agenda::is_standalone_protest(trimmed)
+        || (crate::utterance_gate::is_correction_prefix(trimmed)
+            && !crate::utterance_gate::correction_has_replacement_goal(trimmed))
+    {
         let low = trimmed.to_ascii_lowercase();
         if low.contains("stop") || low.contains("cancel") || low.contains("abort") {
             return ControllerDecision::Stop;

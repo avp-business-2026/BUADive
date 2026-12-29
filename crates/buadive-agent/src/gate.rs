@@ -61,6 +61,8 @@ pub struct DispatchCheck<'a> {
     pub current_window: Option<&'a WindowBinding>,
     /// Standalone explicit user authorization for this exact consequential action & target.
     pub consequential_authorized: bool,
+    /// Goal/utterance id that planned this action; must match `ExecutionGate::active_goal_id`.
+    pub goal_id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +91,13 @@ pub enum GateVerdict {
         reason: String,
     },
     HoldUncertainDelivery {
+        reason: String,
+    },
+    RejectStaleGoal {
+        active: u64,
+        got: u64,
+    },
+    RejectDestructiveQuota {
         reason: String,
     },
 }
@@ -214,12 +223,34 @@ pub struct ExecutionGate {
     /// Semantic fingerprints already dispatched this run (spans plan revisions + local/streamed).
     executed_semantic: HashSet<String>,
     attempted_consequential: HashSet<String>,
+    /// Utterance/goal fence — actions from a superseded goal id are rejected.
+    active_goal_id: u64,
+    /// At most one destructive close/quit hotkey or window_control close per goal.
+    destructive_committed: bool,
     stats: GateStats,
 }
 
 impl ExecutionGate {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Bind subsequent dispatches to this utterance/goal; clears destructive quota.
+    pub fn begin_goal(&mut self, goal_id: u64) {
+        self.active_goal_id = goal_id;
+        self.destructive_committed = false;
+        self.executed_semantic.clear();
+        self.attempted_consequential.clear();
+        self.executed_keys.clear();
+        self.plan_revision += 1;
+    }
+
+    pub fn active_goal_id(&self) -> u64 {
+        self.active_goal_id
+    }
+
+    pub fn destructive_committed(&self) -> bool {
+        self.destructive_committed
     }
 
     pub fn plan_revision(&self) -> u64 {
@@ -299,6 +330,15 @@ impl ExecutionGate {
             };
         }
 
+        // 1b. Goal/utterance fence — discard actions planned for a previous spoken command
+        if req.goal_id != self.active_goal_id {
+            self.stats.stale_rejected += 1;
+            return GateVerdict::RejectStaleGoal {
+                active: self.active_goal_id,
+                got: req.goal_id,
+            };
+        }
+
         // 2. Deduplication by (run_id, plan_revision, seq)
         if self.executed_keys.contains(&req.key) {
             self.stats.duplicate_rejected += 1;
@@ -311,6 +351,16 @@ impl ExecutionGate {
                 self.stats.duplicate_rejected += 1;
                 return GateVerdict::RejectSemanticDuplicate(fp);
             }
+        }
+
+        // 2c. One destructive close/quit per goal (cmd+w / cmd+q / window_control close)
+        if crate::utterance_gate::is_destructive_desktop_action(req.tool, req.args)
+            && self.destructive_committed
+        {
+            self.stats.duplicate_rejected += 1;
+            return GateVerdict::RejectDestructiveQuota {
+                reason: "Already performed one close/quit for this goal; verify state before another.".into(),
+            };
         }
 
         // 3. Provider readiness contract: hold desktop actions if readiness is unknown
@@ -373,6 +423,9 @@ impl ExecutionGate {
         if let Some(fp) = semantic_action_fingerprint(req.tool, req.args) {
             self.executed_semantic.insert(fp);
         }
+        if crate::utterance_gate::is_destructive_desktop_action(req.tool, req.args) {
+            self.destructive_committed = true;
+        }
         if is_navigation_tool(req.tool) {
             self.nav_dirty = true;
         }
@@ -407,6 +460,7 @@ mod tests {
             args: &json!({"url": "https://youtube.com"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v0, GateVerdict::HoldReadinessUnknown);
@@ -422,6 +476,7 @@ mod tests {
             args: &json!({"url": "https://youtube.com"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_stale, GateVerdict::RejectStaleGeneration { expected: 3, got: 2 }));
@@ -437,6 +492,7 @@ mod tests {
             args: &json!({"url": "https://youtube.com"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v_ok, GateVerdict::Allow);
@@ -452,6 +508,7 @@ mod tests {
             args: &json!({"url": "https://youtube.com"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_dup, GateVerdict::RejectDuplicate(_)));
@@ -472,6 +529,7 @@ mod tests {
             args: &json!({"id": "e5"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_nav, GateVerdict::HoldNavigationBarrier { .. }));
@@ -489,6 +547,7 @@ mod tests {
             args: &json!({"id": "e5"}),
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v_click, GateVerdict::Allow);
@@ -519,6 +578,7 @@ mod tests {
             args: &json!({"name": "Send"}),
             bound_window: Some(&bound),
             current_window: Some(&switched),
+            goal_id: 0,
             consequential_authorized: true,
         });
         assert!(matches!(v_win, GateVerdict::RejectWindowChanged { .. }));
@@ -534,6 +594,7 @@ mod tests {
             args: &json!({"name": "Send"}),
             bound_window: Some(&bound),
             current_window: Some(&bound),
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_unauth, GateVerdict::HoldAuthorizationRequired { .. }));
@@ -548,6 +609,7 @@ mod tests {
             args: &json!({"name": "Send"}),
             bound_window: Some(&bound),
             current_window: Some(&bound),
+            goal_id: 0,
             consequential_authorized: true,
         });
         assert_eq!(v_send, GateVerdict::Allow);
@@ -568,6 +630,7 @@ mod tests {
             args: &json!({"name": "Send"}),
             bound_window: Some(&bound),
             current_window: Some(&bound),
+            goal_id: 0,
             consequential_authorized: true,
         });
         assert!(matches!(v_retry, GateVerdict::HoldUncertainDelivery { .. }));
@@ -592,6 +655,7 @@ mod tests {
             args: &open_args,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v1, GateVerdict::Allow);
@@ -613,6 +677,7 @@ mod tests {
             args: &open_args2,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v2, GateVerdict::RejectSemanticDuplicate(_)));
@@ -632,6 +697,7 @@ mod tests {
             args: &tab,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v_tab, GateVerdict::Allow);
@@ -650,6 +716,7 @@ mod tests {
             args: &tab,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_tab2, GateVerdict::RejectSemanticDuplicate(_)));
@@ -688,6 +755,7 @@ mod tests {
             args: &close,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert_eq!(v_ok, GateVerdict::Allow);
@@ -707,6 +775,7 @@ mod tests {
             args: &close,
             bound_window: None,
             current_window: None,
+            goal_id: 0,
             consequential_authorized: false,
         });
         assert!(matches!(v_dup, GateVerdict::RejectSemanticDuplicate(_)));
@@ -722,5 +791,68 @@ mod tests {
             semantic_action_fingerprint("hotkey", &json!({"keys": "Cmd + W"})),
             Some("hotkey:cmd+w".into())
         );
+    }
+
+    #[test]
+    fn stale_goal_and_destructive_quota_reject() {
+        let mut gate = ExecutionGate::new();
+        gate.begin_goal(7);
+        let close = json!({"keys": single_tab_close_hotkey()});
+        let v1 = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r".into(),
+                plan_revision: gate.plan_revision(),
+                seq: 1,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "hotkey",
+            args: &close,
+            bound_window: None,
+            current_window: None,
+            goal_id: 7,
+            consequential_authorized: false,
+        });
+        assert_eq!(v1, GateVerdict::Allow);
+
+        let v_stale = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r".into(),
+                plan_revision: gate.plan_revision(),
+                seq: 2,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "window_control",
+            args: &json!({"action": "close", "title": "YouTube"}),
+            bound_window: None,
+            current_window: None,
+            goal_id: 6, // previous goal
+            consequential_authorized: false,
+        });
+        assert!(matches!(v_stale, GateVerdict::RejectStaleGoal { .. }));
+
+        let v_quota = gate.check_and_commit(&DispatchCheck {
+            key: ActionKey {
+                run_id: "r".into(),
+                plan_revision: gate.plan_revision(),
+                seq: 3,
+            },
+            action_cancel_generation: 1,
+            current_cancel_generation: 1,
+            action_dom_generation: 0,
+            provider_ready: true,
+            tool: "window_control",
+            args: &json!({"action": "close", "title": "YouTube"}),
+            bound_window: None,
+            current_window: None,
+            goal_id: 7,
+            consequential_authorized: false,
+        });
+        assert!(matches!(v_quota, GateVerdict::RejectDestructiveQuota { .. }));
     }
 }

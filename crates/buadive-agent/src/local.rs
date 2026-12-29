@@ -155,6 +155,7 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "chrome" | "google chrome" | "googlechrome" => Some("Google Chrome"),
         "safari" => Some("Safari"),
         "firefox" | "mozilla firefox" => Some("Firefox"),
+        "music" | "apple music" => Some("Music"),
         _ => None,
     }
 }
@@ -444,7 +445,13 @@ pub fn launch_with_catalog_state(
             Some(("open_path", json!({"path":"Pictures"})))
         }
         "videos" | "my videos" | "videos folder" => Some(("open_path", json!({"path":"Videos"}))),
-        "music" | "my music" | "music folder" => Some(("open_path", json!({"path":"Music"}))),
+        // Prefer the Music app over ~/Music unless the user says folder/file.
+        "music folder" | "my music folder" | "music directory" | "music dir" => {
+            Some(("open_path", json!({"path":"Music"})))
+        }
+        "music" | "my music" | "apple music" | "the music app" => {
+            Some(("open_app", json!({"app":"Music"})))
+        }
         "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
@@ -1445,6 +1452,16 @@ mod tests {
             assert_eq!(launch.args["keys"], expected);
             assert!(!launch.has_trailing_clause);
         }
+    }
+
+    #[test]
+    fn open_music_prefers_app_over_folder() {
+        let app = launch("Can you open music?").expect("music app");
+        assert_eq!(app.0, "open_app");
+        assert_eq!(app.1["app"], "Music");
+        let folder = launch("open music folder").expect("music folder");
+        assert_eq!(folder.0, "open_path");
+        assert_eq!(folder.1["path"], "Music");
     }
 
     #[test]

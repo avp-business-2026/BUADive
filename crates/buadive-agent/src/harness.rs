@@ -541,6 +541,9 @@ impl AgentHarness {
             });
         }
         let mut exec_gate = ExecutionGate::new();
+        let mut goal_id = input.utterance.unwrap_or(input.revision).max(1);
+        exec_gate.begin_goal(goal_id);
+        let mut accessibility_blocked = false;
         if last_snap.is_some() {
             exec_gate.note_dom_refreshed();
         }
@@ -1169,22 +1172,70 @@ impl AgentHarness {
                     self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
                 }
             }
-            // Wait locally for a missing object instead of sending an incomplete drawing
-            // prompt and burning model turns inspecting an unchanged window.
+            // Default: wait for end-of-utterance before planning. Real-time may break early only
+            // for unambiguous open_app/open_url local fast-paths. Also wait for unfinished objects
+            // / competing menu scopes as before.
             while matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial)
-                && (agenda::unfinished_request(&input.text)
+                && (
+                    agenda::unfinished_request(&input.text)
                     || (!input.is_final && last_snap.as_ref().is_some_and(|s|
-                        crate::local::competing_menu_scopes(&input.text, s)))) {
+                        crate::local::competing_menu_scopes(&input.text, s)))
+                    || (!input.is_final && {
+                        let early = crate::local::early_launch(&input, Some(&self.executor.apps));
+                        let realtime_open = cfg.realtime_mode
+                            && early.as_ref().is_some_and(|a| {
+                                crate::utterance_gate::is_unambiguous_open_fast_path(a.tool, &a.args)
+                            });
+                        !realtime_open
+                    })
+                )
+            {
                 self.live_status.write().activity = Activity::Watching;
                 tokio::select! {
                     biased;
                     _ = self.hub.cancelled() => continue 'planning,
                     Some(ev) = next_user_intent(steer_rx, &input) => {
+                        if crate::utterance_gate::is_noise_utterance(&ev.text) && !ev.is_final {
+                            continue;
+                        }
+                        if crate::utterance_gate::is_correction_prefix(&ev.text) {
+                            goal_id = goal_id.wrapping_add(1).max(1);
+                            exec_gate.begin_goal(goal_id);
+                            self.hub.bump_intent_generation();
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("correction — cancelled pending actions from prior goal");
+                                log.update_goal(&ev.text);
+                            }
+                            transition = Some(Change::Replace(ev.clone()));
+                            continue 'planning;
+                        }
                         if let Some(change) = agenda::route(&input, &ev) {
+                            if matches!(
+                                change,
+                                Change::Replace(_)
+                                    | Change::Interrupt(_)
+                                    | Change::Discard
+                                    | Change::Stop
+                                    | Change::DropPrevious
+                                    | Change::DropOriginal
+                            ) {
+                                goal_id = goal_id.wrapping_add(1).max(1);
+                                exec_gate.begin_goal(goal_id);
+                                self.hub.bump_intent_generation();
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("new utterance — discarded stale plan/stream");
+                                    log.update_goal(&ev.text);
+                                }
+                            }
                             transition = Some(change);
                             continue 'planning;
                         }
                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                        if ev.is_final {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.update_goal(&input.text);
+                            }
+                        }
                     }
                     _ = tokio::time::sleep(std::time::Duration::from_millis(3000)) => {
                         if !input.is_final && last_snap.as_ref().is_some_and(|s|
@@ -1192,9 +1243,26 @@ impl AgentHarness {
                             final_summary = "Which of the matching controls should I open?".into();
                             break 'planning;
                         }
+                        // Still mid-utterance and not a realtime open — keep waiting.
+                        if !input.is_final && !cfg.realtime_mode {
+                            continue;
+                        }
                         break;
                     },
                 }
+            }
+            if crate::utterance_gate::is_noise_utterance(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "Ignored filler / non-English noise.".into();
+                if let Some(log) = cmd_log.as_mut() {
+                    log.discarded("noise utterance — no actions");
+                }
+                break 'planning;
+            }
+            if accessibility_blocked {
+                final_success = false;
+                final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                break 'planning;
             }
             let dom_len = dom_steers.len();
             for ev in dom_steers.into_iter().skip(dom_len.saturating_sub(2)) {
@@ -1660,6 +1728,33 @@ impl AgentHarness {
                     let tool = launch.tool;
                     let mut args = launch.args;
                     sanitize_hotkey_args_for_goal(&input.text, tool, &mut args);
+                    if !crate::utterance_gate::allow_partial_action(&input, cfg.realtime_mode, tool, &args)
+                    {
+                        // Wait for the final transcript before local non-open or non-realtime actions.
+                        round = round.saturating_sub(1);
+                        continue 'planning;
+                    }
+                    if accessibility_blocked
+                        || crate::utterance_gate::is_accessibility_settings_loop(tool, &args)
+                    {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("blocked Accessibility Settings loop");
+                        }
+                        final_success = false;
+                        final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                        break 'planning;
+                    }
+                    if crate::utterance_gate::requires_quit_or_window_close_confirm(tool, &args)
+                        && cfg.confirm_dialog_enabled
+                        && !crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                    {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("quit/close-window requires confirmation — not authorized by goal");
+                        }
+                        final_success = false;
+                        final_summary = "Closing an app or multi-tab window needs an explicit quit/close-app request (or confirmation).".into();
+                        break 'planning;
+                    }
                     if tool == "type_text" {
                         if let Some(snap) = &last_snap {
                             if let Err(reason) = controller::bind_reply_draft(&input.text, snap, &mut args) {
@@ -1742,8 +1837,21 @@ impl AgentHarness {
                         args: &args,
                         bound_window: bound.as_ref(),
                         current_window: current.as_ref(),
+                        goal_id,
                         consequential_authorized: false,
                     });
+                    if matches!(
+                        verdict,
+                        GateVerdict::RejectStaleGoal { .. }
+                            | GateVerdict::RejectDestructiveQuota { .. }
+                            | GateVerdict::RejectSemanticDuplicate(_)
+                            | GateVerdict::RejectDuplicate(_)
+                    ) {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded(&format!("gate rejected local {tool}: {verdict:?}"));
+                        }
+                        continue;
+                    }
                     if verdict != GateVerdict::Allow {
                         continue;
                     }
@@ -2041,8 +2149,20 @@ impl AgentHarness {
                         }
                         Err(e) => {
                             self.live_status.write().action_flash = None;
+                            let err = e.to_string();
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
-                                "Local action failed", e.to_string()).with_duration(local_started.elapsed().as_millis() as u64));
+                                "Local action failed", &err).with_duration(local_started.elapsed().as_millis() as u64));
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.result_err(&err);
+                            }
+                            if crate::utterance_gate::looks_like_accessibility_error(&err) {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("Accessibility permission missing — stopping");
+                                }
+                                final_success = false;
+                                final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                                break 'planning;
+                            }
                             last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }
@@ -2433,6 +2553,13 @@ impl AgentHarness {
                 if let Some(excal_hint) = excalidraw_canvas_hint(snap) {
                     auto_shot_note.push_str(&excal_hint);
                 }
+            }
+
+            // Never consult the model on a live partial — wait for the final transcript
+            // (realtime may already have run an unambiguous local open_app/open_url above).
+            if !input.is_final {
+                round = round.saturating_sub(1);
+                continue 'planning;
             }
 
             // Build compact prompt for this step
@@ -3339,6 +3466,37 @@ impl AgentHarness {
                         let (ready, bound, current): (bool, Option<WindowBinding>, Option<WindowBinding>) = (true, None, None);
                         let mut stream_args = s_act.step.args.clone();
                         sanitize_hotkey_args_for_goal(&input.text, &s_act.step.tool, &mut stream_args);
+                        if !crate::utterance_gate::allow_partial_action(
+                            &input,
+                            cfg.realtime_mode,
+                            &s_act.step.tool,
+                            &stream_args,
+                        ) {
+                            continue;
+                        }
+                        if accessibility_blocked
+                            || crate::utterance_gate::is_accessibility_settings_loop(
+                                &s_act.step.tool,
+                                &stream_args,
+                            )
+                        {
+                            accessibility_blocked = true;
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("blocked streamed action — Accessibility missing/Settings loop");
+                            }
+                            continue;
+                        }
+                        if crate::utterance_gate::requires_quit_or_window_close_confirm(
+                            &s_act.step.tool,
+                            &stream_args,
+                        ) && (!crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                            || exec_gate.destructive_committed())
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("discarded streamed quit/close-window without confirm");
+                            }
+                            continue;
+                        }
                         // Skip semantic duplicates of a local fast-path / earlier stream (e.g. open_app).
                         if exec_gate.already_semantic(&s_act.step.tool, &stream_args) {
                             continue;
@@ -3362,6 +3520,7 @@ impl AgentHarness {
                             args: &stream_args,
                             bound_window: bound.as_ref(),
                             current_window: current.as_ref(),
+                            goal_id,
                             consequential_authorized: false,
                         });
                         if verdict == GateVerdict::Allow {
@@ -4346,6 +4505,41 @@ impl AgentHarness {
                     // physical cursor immediately so the user keeps full independent cursor control!
                     for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         sanitize_hotkey_args_for_goal(&input.text, &planned.tool, &mut planned.args);
+                        if accessibility_blocked
+                            || crate::utterance_gate::is_accessibility_settings_loop(
+                                &planned.tool,
+                                &planned.args,
+                            )
+                        {
+                            accessibility_blocked = true;
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("blocked planned Accessibility Settings loop");
+                            }
+                            final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                            aborted = true;
+                            break;
+                        }
+                        if crate::utterance_gate::requires_quit_or_window_close_confirm(
+                            &planned.tool,
+                            &planned.args,
+                        ) && (!crate::utterance_gate::goal_requests_quit_or_close_app(&input.text)
+                            || exec_gate.destructive_committed())
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("discarded planned quit/close-window");
+                            }
+                            continue;
+                        }
+                        if crate::utterance_gate::is_destructive_desktop_action(
+                            &planned.tool,
+                            &planned.args,
+                        ) && exec_gate.destructive_committed()
+                        {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("one destructive action already ran this goal");
+                            }
+                            continue;
+                        }
                         // Never replay an action that already executed incrementally during streaming!
                         let step_seq = (idx + 1) as u64;
                         let step_key = ActionKey {
@@ -4389,6 +4583,7 @@ impl AgentHarness {
                                     args: &planned.args,
                                     bound_window: bound_win.as_ref(),
                                     current_window: cur_win.as_ref(),
+                                    goal_id,
                                     consequential_authorized: task_record
                                         .draft
                                         .as_ref()
@@ -4431,7 +4626,17 @@ impl AgentHarness {
                                     break;
                                 }
                                 GateVerdict::RejectDuplicate(_)
-                                | GateVerdict::RejectSemanticDuplicate(_) => continue,
+                                | GateVerdict::RejectSemanticDuplicate(_)
+                                | GateVerdict::RejectStaleGoal { .. }
+                                | GateVerdict::RejectDestructiveQuota { .. } => {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded(&format!(
+                                            "gate rejected planned {}: {verdict:?}",
+                                            planned.tool
+                                        ));
+                                    }
+                                    continue;
+                                }
                                 GateVerdict::HoldNavigationBarrier { reason }
                                 | GateVerdict::HoldAuthorizationRequired { reason }
                                 | GateVerdict::HoldUncertainDelivery { reason } => {
