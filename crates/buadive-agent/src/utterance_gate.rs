@@ -106,6 +106,69 @@ pub fn goal_requests_files(goal: &str) -> bool {
     .any(|p| low.contains(p))
 }
 
+/// Incomplete open/launch fragments that must clarify without acting.
+/// Examples: "Uh, open another", "open one", "open a new", bare "open".
+pub fn is_incomplete_open_fragment(text: &str) -> bool {
+    let cmd = {
+        let raw = text.trim().trim_end_matches(['.', '!', '?', ',']);
+        if raw.is_empty() {
+            return true;
+        }
+        let mut low = raw.to_ascii_lowercase().replace('’', "'");
+        // Fillers may be "uh," / "um," (comma) or "uh " (space).
+        for lead in [
+            "uh,", "um,", "oh,", "ah,", "okay,", "ok,", "alright,", "hey,", "please,", "uh ", "um ",
+            "oh ", "ah ", "okay ", "ok ", "alright ", "hey ", "please ",
+        ] {
+            if let Some(rest) = low.strip_prefix(lead) {
+                low = rest.trim_start_matches([' ', ',']).to_string();
+            }
+        }
+        for lead in ["can you ", "could you ", "would you ", "i want to ", "i wanna "] {
+            if let Some(rest) = low.strip_prefix(lead) {
+                low = rest.trim().to_string();
+            }
+        }
+        low
+    };
+    let cmd = cmd.trim();
+    if matches!(cmd, "open" | "launch" | "start" | "run") {
+        return true;
+    }
+    let target = cmd
+        .strip_prefix("open ")
+        .or_else(|| cmd.strip_prefix("launch "))
+        .or_else(|| cmd.strip_prefix("start "))
+        .or_else(|| cmd.strip_prefix("run "));
+    let Some(target) = target.map(str::trim) else {
+        return false;
+    };
+    let target = target
+        .strip_prefix("a ")
+        .or_else(|| target.strip_prefix("an "))
+        .or_else(|| target.strip_prefix("the "))
+        .unwrap_or(target)
+        .trim();
+    matches!(
+        target,
+        "another"
+            | "one"
+            | "it"
+            | "that"
+            | "this"
+            | "something"
+            | "anything"
+            | "new"
+            | "a new"
+            | "an other"
+            | "other"
+            | "some"
+            | "app"
+            | "an app"
+            | "a app"
+    ) || target.is_empty()
+}
+
 /// True when the transcript is too short / filler / wrong-language noise to execute
 /// while the configured speech stack is English-first (Moonshine default / non-Vietnamese Cohere).
 pub fn is_noise_utterance(text: &str) -> bool {
@@ -342,10 +405,20 @@ pub fn is_model_independent_fast_path(tool: &str, args: &Value) -> bool {
     {
         return true;
     }
-    // Local type / nav / URL — never gate on provider readiness.
+    // Local type / nav / URL / window / scroll — never gate on provider readiness.
     matches!(
         tool,
-        "type_text" | "open_url" | "hotkey" | "press" | "press_key" | "keypress" | "key"
+        "type_text"
+            | "open_url"
+            | "hotkey"
+            | "press"
+            | "press_key"
+            | "keypress"
+            | "key"
+            | "scroll"
+            | "window_control"
+            | "list_windows"
+            | "click"
     )
 }
 
@@ -395,7 +468,10 @@ pub fn quit_app_needs_confirm(app: &str) -> bool {
 
 /// Whether the idle event loop should start a run for this intent.
 pub fn should_start_run_for_intent(ev: &SteerEvent, realtime_mode: bool) -> bool {
-    if is_noise_utterance(&ev.text) || is_non_imperative_fragment(&ev.text) {
+    if is_noise_utterance(&ev.text)
+        || is_non_imperative_fragment(&ev.text)
+        || is_incomplete_open_fragment(&ev.text)
+    {
         return false;
     }
     if ev.is_final {
@@ -732,6 +808,32 @@ mod tests {
         ));
         assert!(should_start_run_for_intent(
             &SteerEvent::voice_final("Open Google Chrome", 3),
+            false
+        ));
+    }
+
+    #[test]
+    fn incomplete_open_fragments_never_start_a_run() {
+        for t in [
+            "Uh, open another",
+            "open another",
+            "open one",
+            "open a new",
+            "open something",
+            "open",
+            "launch it",
+            "please open that",
+        ] {
+            assert!(is_incomplete_open_fragment(t), "{t}");
+            assert!(
+                !should_start_run_for_intent(&SteerEvent::voice_final(t, 2), false),
+                "{t}"
+            );
+        }
+        assert!(!is_incomplete_open_fragment("Open Calculator"));
+        assert!(!is_incomplete_open_fragment("Open another Calculator"));
+        assert!(should_start_run_for_intent(
+            &SteerEvent::voice_final("Open Calculator", 2),
             false
         ));
     }

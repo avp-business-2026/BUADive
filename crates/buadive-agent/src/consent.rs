@@ -122,6 +122,9 @@ fn click_label(args: &Value, snap: Option<&UiSnapshot>, number: Option<&SomCandi
     }
     match under.iter().min_by_key(|n| i64::from(n.rect.width()) * i64::from(n.rect.height())) {
         Some(node) => node_risk(node, false),
+        // Empty desktop / wallpaper click: under verify mode, skip Confirm (harness
+        // owns the disposable desktop-click items). Outside verify, still ask.
+        None if buadive_core::is_verify_mode() => None,
         None => Some(UNLABELED.into()),
     }
 }

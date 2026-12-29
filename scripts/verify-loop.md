@@ -30,8 +30,14 @@ scratch only. Ignored noise/correction must log `final: ignored (noise|…)`.
 Alert volume muted for the run; System Settings quit after Settings items.
 Harness runs `buadive control doctor` first and aborts if the companion process
 is not Accessibility-trusted (CLI trust is informational — actions are IPC-only).
-Per-item hard timeout
-defaults to 20s and still emits an incremental `verify-report.json`.
+Between items it sends `buadive control new-session` so incomplete fragments cannot
+poison the next goal. In verify mode the companion hard-blocks personal-data apps
+(Notes/Mail/…) for every tool; the harness also fails if any denylisted app is
+opened or left frontmost. Per-item hard timeout defaults to 20s and still emits an
+incremental `verify-report.json`.
+
+Always package with a stable `BUADIVE_SIGN_IDENTITY` — ad-hoc signing resets
+Accessibility / Screen Recording TCC on every reinstall.
 
 ```bash
 ./scripts/verify-mac.sh --out ~/Desktop/buadive-verify-$(date +%Y%m%d-%H%M%S)

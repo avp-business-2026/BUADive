@@ -228,6 +228,10 @@ pub(super) fn listen() -> Result<()> {
                         // Clear physical-input pause so verify harness can continue after a bump.
                         buadive_cursor::clear_physical_pause();
                     }
+                    b"new-session" => {
+                        // Drop prior conversation/goal context before the next harness item.
+                        buadive_core::request_new_session();
+                    }
                     b"bench" => {
                         // Companion-side: ensure frame ring is sampling for latency work.
                         buadive_cursor::ensure_frame_ring_running();

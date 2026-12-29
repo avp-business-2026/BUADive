@@ -1333,6 +1333,14 @@ impl AgentHarness {
                 }
                 break 'planning;
             }
+            if crate::utterance_gate::is_incomplete_open_fragment(&input.text) && input.is_final {
+                final_success = true;
+                final_summary = "ignored (incomplete)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("incomplete", "ignored (incomplete)");
+                }
+                break 'planning;
+            }
             if accessibility_blocked {
                 // Keep reading the flag so AX-failure assignments are not dead writes.
                 final_success = false;
@@ -8308,7 +8316,39 @@ fn should_reject_unexecuted_done(goal: &str, summary: &str) -> bool {
         "multiply",
         "divide",
         "subtract",
+        // Imperative open/close/nav — never accept done with zero actions.
+        "open",
+        "launch",
+        "close",
+        "quit",
+        "maximize",
+        "minimize",
+        "spotlight",
+        "list",
+        "switch",
+        "focus",
+        "zoom",
     ];
+    // "already open" / bare success claims with no tools executed are still failures.
+    if [
+        "already open",
+        "already running",
+        "already focused",
+        "no action needed",
+        "nothing to do",
+        "success",
+    ]
+    .iter()
+    .any(|p| sum_low.contains(p))
+        && [
+            "open ", "launch ", "close ", "quit ", "spotlight", "go to ", "new tab", "scroll ",
+            "maximize", "minimize", "list ", "click ",
+        ]
+        .iter()
+        .any(|p| low.contains(p))
+    {
+        return true;
+    }
     let tokens: Vec<&str> = low
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| !t.is_empty())
@@ -8382,9 +8422,17 @@ fn rejects_zero_action_hallucinated_done_for_action_goals() {
         "What's on screen right now?",
         "GitHub is open."
     ));
-    assert!(!should_reject_unexecuted_done(
+    assert!(should_reject_unexecuted_done(
         "Open Paint",
         "Opened Paint."
+    ));
+    assert!(should_reject_unexecuted_done(
+        "Spotlight Calculator",
+        "Calculator is already open."
+    ));
+    assert!(should_reject_unexecuted_done(
+        "In Chrome go to example.com",
+        "success"
     ));
     assert!(!should_reject_unexecuted_done(
         "Click the missing button",

@@ -40,10 +40,15 @@ if [ -n "$SIGN_ID" ]; then
     echo "Signing with identity: $SIGN_ID (bundle id com.buadive.app)"
     codesign --force --timestamp --options runtime --entitlements scripts/entitlements.plist --sign "$SIGN_ID" "$app"
 else
-    echo "Ad-hoc signing (set BUADIVE_SIGN_IDENTITY to keep Accessibility grants across rebuilds)"
+    echo "WARNING: Ad-hoc signing — macOS Accessibility / Screen Recording TCC resets every rebuild."
+    echo "Set BUADIVE_SIGN_IDENTITY='Apple Development: Your Name (TEAMID)' to keep grants."
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+# Dump designated requirement so rebuilds can confirm the same identity/DR (TCC key).
+echo "Designated requirement (keep stable across rebuilds to retain Accessibility):"
+codesign -d -r- "$app" 2>&1 || true
+echo "Bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || echo com.buadive.app)"
 
 zip="$release/BUA-Dive-macOS-arm64.zip"
 dmg="$release/BUA-Dive-macOS-arm64.dmg"

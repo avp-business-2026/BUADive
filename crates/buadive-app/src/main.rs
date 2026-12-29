@@ -297,9 +297,11 @@ Enable BUA Dive.app in System Settings > Privacy & Security > Accessibility, the
                 }
                 Ok(())
             }
-            "toggle-mic" | "listen" | "lens" | "stop" | "resume" => notch::control(&action),
+            "toggle-mic" | "listen" | "lens" | "stop" | "resume" | "new-session" => {
+                notch::control(&action)
+            }
             other => anyhow::bail!(
-                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|bench|doctor|say)"
+                "unknown control action '{other}' (expected toggle-mic|listen|lens|stop|resume|new-session|bench|doctor|say)"
             ),
         },
         Commands::Gui { background, listen } => run_gui(rt, background, listen || listen_flag),
@@ -687,6 +689,13 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listeni
             let config = settings.read().clone();
             // End-of-utterance by default: ignore noise and hold mid-sentence partials unless
             // Real-time mode allows an unambiguous open_app/open_url fast-path.
+            // Harness / UI may request a clean session between items so prior context
+            // ("Uh, open another") cannot poison the next goal ("Open Calculator").
+            if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst)
+                || buadive_core::take_new_session_request()
+            {
+                active_session = None;
+            }
             if !buadive_agent::utterance_gate::should_start_run_for_intent(&ev, config.realtime_mode) {
                 // Always leave a commands.log block for finals the gate ignores so the Mac
                 // verify harness can assert an explicit no-op (never a silent drop).
@@ -697,6 +706,8 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listeni
                         && !buadive_agent::utterance_gate::correction_has_replacement_goal(&ev.text)
                     {
                         "correction"
+                    } else if buadive_agent::utterance_gate::is_incomplete_open_fragment(&ev.text) {
+                        "incomplete"
                     } else {
                         "non-imperative"
                     };
@@ -705,11 +716,12 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool, start_listeni
                         kind,
                         &format!("ignored ({kind})"),
                     );
+                    // Incomplete fragments must not carry a referent into the next item.
+                    if kind == "incomplete" {
+                        active_session = None;
+                    }
                 }
                 continue;
-            }
-            if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                active_session = None;
             }
             notch::wake();
             match runner.run_with_events(ev, config, None, active_session.as_ref(), &mut events).await {

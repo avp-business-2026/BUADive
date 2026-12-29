@@ -137,6 +137,16 @@ def control_resume(buadive: str) -> None:
     )
 
 
+def control_new_session(buadive: str) -> None:
+    """Drop companion conversation context so prior items cannot poison the next say."""
+    subprocess.run(
+        [buadive, "control", "new-session"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
 def block_mentions_pause(block: LogBlock | None) -> bool:
     if block is None:
         return False
@@ -154,12 +164,18 @@ def block_is_logged_noop(block: LogBlock | None) -> bool:
     if block.final_status == "ignored":
         return True
     blob = block.raw.lower()
-    if "ignored (noise)" in blob or "ignored (correction)" in blob or "ignored (non-imperative)" in blob:
+    if (
+        "ignored (noise)" in blob
+        or "ignored (correction)" in blob
+        or "ignored (non-imperative)" in blob
+        or "ignored (incomplete)" in blob
+    ):
         return True
     return bool(block.discarded) or block.final_status in {"success", "failure"}
 
 
 SCRATCH_TEXTEDIT_PATH = Path("/tmp/buadive-verify-scratch.txt")
+CLOSE_SCRATCH_PATH = Path("/tmp/buadive-verify-close-scratch.txt")
 
 
 def ensure_textedit_scratch() -> None:
@@ -184,6 +200,46 @@ def ensure_textedit_scratch() -> None:
         if "textedit" in frontmost_process().lower():
             return
         time.sleep(0.05)
+
+
+def ensure_close_window_scratch() -> None:
+    """Open a disposable TextEdit window the harness owns for Close this window tests."""
+    if sys.platform != "darwin":
+        return
+    CLOSE_SCRATCH_PATH.write_text(
+        "BUADive verify close-scratch — disposable window.\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["open", "-a", "TextEdit", str(CLOSE_SCRATCH_PATH)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        if "textedit" in frontmost_process().lower():
+            return
+        time.sleep(0.05)
+
+
+def assert_no_denied_app_opened(
+    block: LogBlock | None, denied: list[str], front: str
+) -> str | None:
+    """Fail if a denylisted personal-data app was opened, quit, or left frontmost."""
+    hit = denied_app_in_text(front, denied)
+    if hit:
+        return f"denied_app_frontmost: {hit!r} (frontmost={front!r})"
+    if block is None:
+        return None
+    for a in block.actions:
+        tool = (a.get("tool") or "").lower()
+        args = a.get("args") or {}
+        blob = json.dumps(args).lower()
+        if tool in {"open_app", "quit_app", "open_url", "switch_tab", "window_control", "spotlight"}:
+            hit = denied_app_in_text(blob, denied)
+            if hit:
+                return f"denied_app_action: {hit!r} via {tool} args={args!r}"
+    return None
 
 
 def frontmost_process() -> str:
@@ -413,6 +469,7 @@ def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, 
                     or "ignored (noise)" in blob
                     or "ignored (correction)" in blob
                     or "ignored (non-imperative)" in blob
+                    or "ignored (incomplete)" in blob
                 )
             )
         )
@@ -773,6 +830,8 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     )
                     else ITEM_HARD_TIMEOUT_S
                 )
+                # Drop prior goal/session context so incomplete fragments cannot poison the next item.
+                control_new_session(buadive)
                 # Typing only into harness TextEdit scratch — refuse if TextEdit is not frontmost.
                 type_precheck_fail: str | None = None
                 is_typing = cmd["category"] == "typing" or cmd["say"].lower().strip().startswith(
@@ -786,6 +845,19 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                             f"type_requires_textedit: frontmost={front!r} "
                             f"(expected TextEdit with {SCRATCH_TEXTEDIT_PATH})"
                         )
+                # Model-path TextEdit compounds also need the harness scratch doc.
+                elif "textedit" in cmd["say"].lower() and not (
+                    cmd.get("setup") or []
+                ):
+                    ensure_textedit_scratch()
+                # Close-window items need a disposable TextEdit window the confirm policy knows.
+                is_close_window = cmd["say"].lower().strip() in {
+                    "close this window",
+                    "close the window",
+                    "close window",
+                } or cmd["id"] in {"close-youtube-style"}
+                if is_close_window and not type_precheck_fail:
+                    ensure_close_window_scratch()
                 obs_needle = frontmost_expect_needle(cmd)
                 failures: list[str] = []
                 if type_precheck_fail:
@@ -808,7 +880,11 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     )
                 # Silent drops must never pass: every submit needs a commands.log block.
                 # Noise/correction may pass only when the block is an explicit logged no-op.
-                allow_logged_noop = cmd["category"] in {"noise", "correction"}
+                allow_logged_noop = cmd["category"] in {
+                    "noise",
+                    "correction",
+                    "partial_restart",
+                }
                 if type_precheck_fail:
                     control_resume(buadive)
                 elif block is None:
@@ -851,8 +927,27 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         ok, detail = check_expect(exp, block)
                         if not ok:
                             failures.append(f"{exp['type']}: {detail}")
+                    denied_hit = assert_no_denied_app_opened(
+                        block, denied, frontmost_process()
+                    )
+                    if denied_hit:
+                        failures.append(denied_hit)
                     if cmd["category"] == "noise" and block.actions:
                         failures.append(f"noise_executed: tools={tools_in(block)}")
+                    if cmd["category"] == "partial_restart" and "open another" in cmd[
+                        "say"
+                    ].lower():
+                        if block.actions:
+                            failures.append(
+                                f"incomplete_open_acted: tools={tools_in(block)}"
+                            )
+                        elif not (
+                            "ignored (incomplete)" in block.raw.lower()
+                            or block.final_status == "ignored"
+                        ):
+                            failures.append(
+                                "incomplete_open_must_log ignored (incomplete)"
+                            )
                     if cmd["category"] == "correction" and destructive_actions(block):
                         t = cmd["say"].lower().strip()
                         if t in {

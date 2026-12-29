@@ -445,6 +445,11 @@ impl ToolExecutor {
                 if url.is_empty() {
                     return Err(anyhow!("open_url requires non-empty 'url'"));
                 }
+                if let Some(hit) = buadive_core::block_personal_in_verify(url) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data target '{hit}' (refused open_url)"
+                    ));
+                }
                 let incognito = args
                     .get("incognito")
                     .or_else(|| args.get("private"))
@@ -665,6 +670,11 @@ impl ToolExecutor {
                 if app.is_empty() {
                     return Err(anyhow!("quit_app requires 'app'"));
                 }
+                if let Some(hit) = buadive_core::block_personal_in_verify(app) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data app '{hit}' (refused quit_app {app})"
+                    ));
+                }
                 if is_self_target_query(&app.to_ascii_lowercase()) {
                     return Err(anyhow!(
                         "Refusing to quit BUA Dive itself — use Stop / Esc twice"
@@ -687,6 +697,11 @@ impl ToolExecutor {
                 let extra_args = args.get("args").and_then(|v| v.as_str());
                 if app.is_empty() {
                     return Err(anyhow!("open_app requires 'app'"));
+                }
+                if let Some(hit) = buadive_core::block_personal_in_verify(app) {
+                    return Err(anyhow!(
+                        "verify mode blocks personal-data app '{hit}' (refused open_app {app})"
+                    ));
                 }
                 let app_low = app.to_ascii_lowercase();
                 if is_self_target_query(&app_low) {

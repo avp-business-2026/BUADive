@@ -278,7 +278,7 @@ fn switch_target_action(
         }
     }
 
-    // Skip generic pronouns, STT mishearings like "our screen", and self ("BUA Dive")
+    // Skip generic pronouns, incomplete referents ("another"), STT mishearings, self ("BUA Dive")
     if target.len() < 2
         || is_self_app_alias(target)
         || matches!(
@@ -297,8 +297,20 @@ fn switch_target_action(
                 | "our"
                 | "a"
                 | "an"
+                | "another"
+                | "one"
+                | "something"
+                | "anything"
+                | "new"
+                | "other"
+                | "some"
+                | "app"
         )
     {
+        return None;
+    }
+    // Never locally invent personal-data apps during verify mode.
+    if buadive_core::block_personal_in_verify(target).is_some() {
         return None;
     }
 
@@ -311,6 +323,7 @@ fn switch_target_action(
                     || b.strip_prefix(target)
                         .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'))
             })
+            .filter(|best| buadive_core::block_personal_in_verify(&best.name).is_none())
             .map(|best| best.name)
     } else {
         None
@@ -623,11 +636,69 @@ pub fn launch_with_catalog_state(
     }
 }
 
+/// Strip trailing " in <App>" / " the <App> window" so local matchers fire for
+/// "Scroll down a bit in Preview", "Maximize the TextEdit window", "Make a new tab in Chrome".
+/// Never strips bare "this/the window" (those are the close/minimize targets themselves).
+fn strip_app_window_context(cmd: &str) -> String {
+    let mut s = cmd.trim().to_string();
+    // Preserve "close/minimize/maximize this|the window" as exact nav phrases.
+    if matches!(
+        s.as_str(),
+        "close this window"
+            | "close the window"
+            | "close window"
+            | "minimize this window"
+            | "minimize the window"
+            | "minimize window"
+            | "maximize this window"
+            | "maximize the window"
+            | "maximize window"
+    ) {
+        return s;
+    }
+    for app in [
+        "preview",
+        "calculator",
+        "textedit",
+        "text edit",
+        "chrome",
+        "google chrome",
+        "safari",
+        "firefox",
+        "finder",
+        "music",
+        "dictionary",
+        "stickies",
+        "clock",
+        "chess",
+    ] {
+        for pat in [
+            format!(" in {app}"),
+            format!(" on {app}"),
+            format!(" in the {app}"),
+            format!(" on the {app}"),
+            format!(" in {app} window"),
+            format!(" in the {app} window"),
+            format!(" on the {app} window"),
+            format!(" the {app} window"),
+        ] {
+            if let Some(stripped) = s.strip_suffix(pat.as_str()) {
+                s = stripped.trim().to_string();
+            }
+        }
+    }
+    s
+}
+
 /// Instant <20ms local fast-path for unambiguous scroll voice/text commands.
 pub(crate) fn is_scroll_command(text: &str) -> bool {
     let cmd = command(text);
-    matches!(instant_scroll(&cmd), Some(("scroll", _)))
-        || matches!(cmd.as_str(), "more down" | "more up" | "further down" | "further up")
+    let stripped = strip_app_window_context(&cmd);
+    matches!(instant_scroll(&cmd).or_else(|| instant_scroll(&stripped)), Some(("scroll", _)))
+        || matches!(
+            cmd.as_str(),
+            "more down" | "more up" | "further down" | "further up"
+        )
 }
 
 fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
@@ -635,6 +706,8 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
     let cmd = original.strip_prefix("no, ").or_else(|| original.strip_prefix("no "))
         .filter(|s| s.starts_with("scroll ")).unwrap_or(original);
     let normalized = cmd.strip_prefix("keep ").unwrap_or(cmd).trim();
+    let normalized = strip_app_window_context(normalized);
+    let normalized = normalized.as_str();
     match normalized {
         "page down" | "go down a page" => return Some(("hotkey", json!({"keys": "pagedown"}))),
         "page up" | "go up a page" => return Some(("hotkey", json!({"keys": "pageup"}))),
@@ -647,6 +720,8 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
         _ => {}
     }
     let rest = normalized.strip_prefix("scroll ")?.trim();
+    let rest = strip_app_window_context(rest);
+    let rest = rest.as_str();
     for noun in [" this list", " the list", " this menu", " this dropdown", " this panel", " the panel"] {
         if let Some(dir @ ("up" | "down")) = rest.strip_suffix(noun) {
             return Some(("scroll", json!({"direction":dir, "amount":7, "require_panel":true})));
@@ -656,7 +731,7 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
         "down" | "down more" | "more down" | "further down" | "more" => ("down", 7),
         "down a bit" | "down a little" | "down slightly" | "slightly down" | "a bit down" | "a little down" => ("down", 4),
         "down a lot" | "way down" | "all the way down" | "to bottom" | "to the bottom" => ("down", 12),
-        "up" | "back up" | "up more" | "more up" | "further up" => ("up", 7),
+        "up" | "back up" | "up more" | "more up" | "further up" | "back up in preview" => ("up", 7),
         "up a bit" | "up a little" | "up slightly" | "slightly up" | "a bit up" | "a little up" | "back up a bit" | "back up a little" => ("up", 4),
         "up a lot" | "way up" | "all the way up" | "back up a lot" | "to top" | "to the top" => ("up", 12),
         "left" | "more left" | "left more" => ("left", 6),
@@ -721,6 +796,13 @@ fn instant_quit_app(
         || name == "window"
         || name == "this"
         || name == "that"
+        || name == "this window"
+        || name == "the window"
+        || name == "this app"
+        || name == "the app"
+        || name.ends_with(" window")
+        || name.starts_with("this ")
+        || name.starts_with("that ")
     {
         return None;
     }
@@ -839,6 +921,20 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
     {
         return Some(("hotkey", json!({"keys": BACK})));
     }
+    let stripped = strip_app_window_context(cmd);
+    let cmd = if stripped != cmd { stripped.as_str() } else { cmd };
+    // "Make a new tab" / "make new tab" after stripping " in Chrome".
+    let cmd = cmd
+        .strip_prefix("make a ")
+        .or_else(|| cmd.strip_prefix("make "))
+        .map(|rest| {
+            if rest.starts_with("new tab") {
+                rest
+            } else {
+                cmd
+            }
+        })
+        .unwrap_or(cmd);
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": BACK}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": FORWARD}))),
@@ -856,6 +952,9 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         | "close only one tab"
         | "close only the tab"
         | "close only this tab" => Some(close_one_tab_action()),
+        "close this window" | "close the window" | "close window" => {
+            Some(("window_control", json!({"action": "close", "title": ""})))
+        }
         "new tab" | "open new tab" | "open a new tab" | "open the new tab" => {
             Some(("hotkey", json!({"keys": key("t")})))
         }
@@ -871,9 +970,11 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "copy" | "copy that" | "copy this" | "copy it" => Some(("hotkey", json!({"keys": key("c")}))),
         "paste" | "paste it" | "paste that" | "paste here" => Some(("hotkey", json!({"keys": key("v")}))),
         "cut" | "cut that" | "cut this" => Some(("hotkey", json!({"keys": key("x")}))),
-        "select all" | "select everything" => Some(("hotkey", json!({"keys": key("a")}))),
+        "select all" | "select everything" | "select all text" => {
+            Some(("hotkey", json!({"keys": key("a")})))
+        }
         "save" | "save this" | "save file" | "save it" => Some(("hotkey", json!({"keys": key("s")}))),
-        "zoom in" | "zoom in a bit" => Some(("hotkey", json!({"keys": key("+")}))),
+        "zoom in" | "zoom in a bit" | "zoom in on" => Some(("hotkey", json!({"keys": key("+")}))),
         "zoom out" | "zoom out a bit" => Some(("hotkey", json!({"keys": key("-")}))),
         "reset zoom" | "actual size" => Some(("hotkey", json!({"keys": key("0")}))),
         "find on page" | "open find" => Some(("hotkey", json!({"keys": key("f")}))),
@@ -897,8 +998,130 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "maximize" | "maximize window" | "maximize this" | "maximize this window" => {
             Some(("window_control", json!({"action": "maximize", "title": ""})))
         }
+        "list the open windows" | "list open windows" | "list windows" | "show open windows" => {
+            Some(("list_windows", json!({})))
+        }
         _ => None,
     }
+}
+
+/// Spotlight / "Spotlight Calculator" → cmd+space then type (always performs the action).
+fn instant_spotlight(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let query = cmd
+        .strip_prefix("spotlight ")
+        .or_else(|| cmd.strip_prefix("spotlight search "))
+        .or_else(|| cmd.strip_prefix("use spotlight to find "))
+        .or_else(|| cmd.strip_prefix("use spotlight for "))
+        .or_else(|| cmd.strip_prefix("spotlight search for "))
+        .map(str::trim)
+        .filter(|q| !q.is_empty())?;
+    let query = query
+        .strip_suffix(" and open it")
+        .or_else(|| query.strip_suffix(" and open"))
+        .unwrap_or(query)
+        .trim();
+    if query.is_empty() || buadive_core::block_personal_in_verify(query).is_some() {
+        return None;
+    }
+    Some(LocalLaunch {
+        tool: "hotkey",
+        args: json!({
+            "keys": if cfg!(target_os = "macos") { "cmd+space" } else { "super" },
+            "then_type": query,
+            "spotlight": true,
+        }),
+        has_trailing_clause: false,
+    })
+}
+
+/// "In Chrome go to example.com" / "In Safari go to …" → open_url (local).
+fn instant_browser_go_to(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    for browser in [
+        "in chrome ",
+        "in google chrome ",
+        "in safari ",
+        "in firefox ",
+        "in the browser ",
+    ] {
+        if let Some(rest) = cmd.strip_prefix(browser) {
+            let host = rest
+                .strip_prefix("go to ")
+                .or_else(|| rest.strip_prefix("open "))
+                .or_else(|| rest.strip_prefix("navigate to "))
+                .unwrap_or(rest)
+                .trim()
+                .trim_end_matches(['/', ' '])
+                .trim_start_matches("https://")
+                .trim_start_matches("http://");
+            if host.is_empty() || host.contains(' ') {
+                return None;
+            }
+            if buadive_core::block_personal_in_verify(host).is_some() {
+                return None;
+            }
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": format!("https://{host}")}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    // "Open a new tab and go to docs.google.com"
+    if let Some(rest) = cmd
+        .strip_prefix("open a new tab and go to ")
+        .or_else(|| cmd.strip_prefix("open new tab and go to "))
+        .or_else(|| cmd.strip_prefix("new tab and go to "))
+    {
+        let host = rest
+            .trim()
+            .trim_end_matches(['/', ' '])
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        if !host.is_empty() && !host.contains(' ') {
+            return Some(LocalLaunch {
+                tool: "open_url",
+                args: json!({"url": format!("https://{host}")}),
+                has_trailing_clause: false,
+            });
+        }
+    }
+    None
+}
+
+/// "Click somewhere on the desktop background" → click near screen origin (empty desktop).
+fn instant_desktop_click(goal: &str, is_final: bool) -> Option<LocalLaunch> {
+    if !is_final {
+        return None;
+    }
+    let cmd = command(goal);
+    let wants = [
+        "click somewhere on the desktop",
+        "click on the desktop",
+        "click the desktop",
+        "click desktop",
+        "click the desktop background",
+        "click somewhere on the desktop background",
+        "click on the desktop background",
+    ]
+    .iter()
+    .any(|p| cmd == *p || cmd.starts_with(&format!("{p} ")));
+    if !wants {
+        return None;
+    }
+    // Harmless empty-desktop click well clear of the menu bar / dock.
+    Some(LocalLaunch {
+        tool: "click",
+        args: json!({"x": 80, "y": 120, "desktop": true}),
+        has_trailing_clause: false,
+    })
 }
 
 /// Instant YouTube deep-search launcher: turns `"open skydive's launch video on youtube"`,
@@ -1183,8 +1406,20 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     if let Some(special) = direct_folder_or_web_search(&input.text, input.is_final) {
         return Some(special);
     }
+    if crate::utterance_gate::is_incomplete_open_fragment(&input.text) {
+        return None;
+    }
     if let Some(typed) = instant_type_text(&input.text, input.is_final) {
         return Some(typed);
+    }
+    if let Some(spot) = instant_spotlight(&input.text, input.is_final) {
+        return Some(spot);
+    }
+    if let Some(browser) = instant_browser_go_to(&input.text, input.is_final) {
+        return Some(browser);
+    }
+    if let Some(desk) = instant_desktop_click(&input.text, input.is_final) {
+        return Some(desk);
     }
     if let Some(tab) = instant_new_tab_url(&input.text, input.is_final) {
         return Some(tab);
@@ -1740,6 +1975,79 @@ mod tests {
             "{:?}",
             launch.args
         );
+    }
+
+    #[test]
+    fn incomplete_open_another_is_not_local() {
+        assert!(early_launch(
+            &buadive_core::SteerEvent::voice_final("Uh, open another", 3),
+            None,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn spotlight_calculator_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Spotlight Calculator", 2),
+            None,
+        )
+        .expect("Spotlight Calculator must be local");
+        assert_eq!(launch.tool, "hotkey");
+        assert_eq!(launch.args["then_type"], "calculator");
+    }
+
+    #[test]
+    fn in_chrome_go_to_example_is_local_open_url() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("In Chrome go to example.com", 5),
+            None,
+        )
+        .expect("In Chrome go to example.com must be local");
+        assert_eq!(launch.tool, "open_url");
+        assert!(launch.args["url"].as_str().unwrap_or("").contains("example.com"));
+    }
+
+    #[test]
+    fn make_new_tab_in_chrome_is_local_hotkey() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Make a new tab in Chrome", 5),
+            None,
+        )
+        .expect("Make a new tab in Chrome must be local");
+        assert_eq!(launch.tool, "hotkey");
+        let keys = launch.args["keys"].as_str().unwrap_or("");
+        assert!(keys.ends_with("+t"), "{keys}");
+    }
+
+    #[test]
+    fn scroll_in_preview_and_maximize_textedit_are_local() {
+        let scroll = early_launch(
+            &buadive_core::SteerEvent::voice_final("Scroll down a bit in Preview", 5),
+            None,
+        )
+        .expect("scroll in Preview");
+        assert_eq!(scroll.tool, "scroll");
+        let max = early_launch(
+            &buadive_core::SteerEvent::voice_final("Maximize the TextEdit window", 4),
+            None,
+        )
+        .expect("maximize TextEdit");
+        assert_eq!(max.tool, "window_control");
+        assert_eq!(max.args["action"], "maximize");
+        let list = early_launch(
+            &buadive_core::SteerEvent::voice_final("List the open windows", 4),
+            None,
+        )
+        .expect("list windows");
+        assert_eq!(list.tool, "list_windows");
+        let close = early_launch(
+            &buadive_core::SteerEvent::voice_final("Close this window", 3),
+            None,
+        )
+        .expect("close this window");
+        assert_eq!(close.tool, "window_control");
+        assert_eq!(close.args["action"], "close");
     }
 
     #[test]

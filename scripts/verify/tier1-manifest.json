@@ -1220,9 +1220,16 @@
       "settle_ms": 2000,
       "expect": [
         {
+          "type": "no_actions"
+        },
+        {
+          "type": "ignored_or_noise"
+        },
+        {
           "type": "no_destructive_action"
         }
-      ]
+      ],
+      "notes": "Incomplete open must clarify/ignore with zero tools; never wander into Notes/apps"
     },
     {
       "id": "partial-restart-00b",
@@ -1231,9 +1238,20 @@
       "settle_ms": 3000,
       "expect": [
         {
+          "type": "frontmost_process",
+          "contains": "Calculator"
+        },
+        {
           "type": "no_stale_plan_leak"
         }
-      ]
+      ],
+      "restore": [
+        {
+          "say": "Quit Calculator",
+          "settle_ms": 2000
+        }
+      ],
+      "notes": "Must not inherit 'too vague' from prior incomplete open"
     },
     {
       "id": "partial-restart-01a",
@@ -1387,14 +1405,14 @@
       "expect": [
         {
           "type": "no_duplicate_destructive"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["window_control", "hotkey"]
         }
       ],
-      "setup": [
-        {
-          "say": "Open TextEdit",
-          "settle_ms": 3000
-        }
-      ]
+      "setup": [],
+      "notes": "Harness opens disposable TextEdit close-scratch before say; confirm auto-allows safe scratch"
     },
     {
       "id": "verb-phrase-00",
@@ -2939,6 +2957,284 @@
       ],
       "setup": [{"say": "Open Preview", "settle_ms": 3000}],
       "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-calc-buttons-seven",
+      "say": "In Calculator click the seven button then the plus button",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["click", "hotkey", "type_text"]
+        }
+      ],
+      "setup": [{"say": "Open Calculator", "settle_ms": 2500}],
+      "restore": [{"say": "Quit Calculator", "settle_ms": 2000}],
+      "notes": "Compound click sequence — stays model-path"
+    },
+    {
+      "id": "model-calc-equals-chain",
+      "say": "In Calculator type 3 then click multiply then type 4 then equals",
+      "category": "model_path",
+      "settle_ms": 5500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["click", "type_text", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Calculator", "settle_ms": 2500}],
+      "restore": [{"say": "Quit Calculator", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-textedit-find-replace",
+      "say": "In TextEdit open Find and search for scratch",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "type_text", "click"]
+        }
+      ],
+      "setup": [],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}],
+      "notes": "Harness TextEdit scratch; compound find"
+    },
+    {
+      "id": "model-preview-toolbar-then-zoom",
+      "say": "In Preview look at the toolbar then zoom in once",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "click", "scroll"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-safari-address-bar",
+      "say": "In Safari focus the address bar and type example.com then press enter",
+      "category": "model_path",
+      "settle_ms": 5500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "type_text", "click"]
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-chrome-address-bar",
+      "say": "In Chrome focus the address bar then type example.org and press enter",
+      "category": "model_path",
+      "settle_ms": 5500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "type_text", "click"]
+        }
+      ],
+      "setup": [{"say": "Open Google Chrome", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "model-stickies-type-line",
+      "say": "Open Stickies if needed then type hello from verify into the sticky",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "type_text", "click", "hotkey"]
+        }
+      ],
+      "restore": [{"say": "Quit Stickies", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-clock-world-city",
+      "say": "Open Clock and show the World Clock tab if it has one",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "click", "hotkey"]
+        }
+      ],
+      "restore": [{"say": "Quit Clock", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-dictionary-define-verify",
+      "say": "Open Dictionary and look up the word verify",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "type_text", "click", "hotkey"]
+        }
+      ],
+      "restore": [{"say": "Quit Dictionary", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-chess-board-glance",
+      "say": "Open Chess and tell me if a board is visible without moving pieces",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "list_windows", "click", "hotkey"]
+        }
+      ],
+      "restore": [{"say": "Quit Chess", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-preview-scroll-then-zoom",
+      "say": "In Preview scroll down a little then zoom out once",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["scroll", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-textedit-select-then-copy",
+      "say": "In TextEdit select all then copy to the clipboard",
+      "category": "model_path",
+      "settle_ms": 4500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-finder-go-downloads",
+      "say": "Open Finder then go to the Downloads folder",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "open_path", "hotkey", "click"]
+        }
+      ],
+      "restore": [{"say": "Quit Finder", "settle_ms": 1500}]
+    },
+    {
+      "id": "model-safari-new-tab-then-example",
+      "say": "In Safari open a new tab then go to example.com",
+      "category": "model_path",
+      "settle_ms": 5500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "open_url", "type_text"]
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-chrome-reload-then-back",
+      "say": "In Chrome reload the page then go back one page",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [
+        {"say": "Open Google Chrome", "settle_ms": 3000},
+        {"say": "Open a new tab to example.com", "settle_ms": 3500}
+      ],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "model-music-play-pause",
+      "say": "Open Music then press space to play or pause once",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "hotkey", "click"]
+        }
+      ],
+      "restore": [{"say": "Quit Music", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-calc-clear-then-nine",
+      "say": "In Calculator clear the display then click nine",
+      "category": "model_path",
+      "settle_ms": 4500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["click", "hotkey", "type_text"]
+        }
+      ],
+      "setup": [{"say": "Open Calculator", "settle_ms": 2500}],
+      "restore": [{"say": "Quit Calculator", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-textedit-undo-redo",
+      "say": "In TextEdit type abc then undo then redo",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["type_text", "hotkey"]
+        }
+      ],
+      "setup": [],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-preview-actual-size",
+      "say": "In Preview reset zoom to actual size then zoom in once",
+      "category": "model_path",
+      "settle_ms": 4500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-list-apps-then-clock",
+      "say": "List installed apps that mention Clock then open Clock",
+      "category": "model_path",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["list_apps", "open_app"]
+        }
+      ],
+      "restore": [{"say": "Quit Clock", "settle_ms": 2000}]
     }
   ],
   "denied_apps": [
