@@ -20,7 +20,7 @@ pub struct ObservationFingerprint {
     pub window_hwnd: isize,
     pub window_title: String,
     pub window_count: u32,
-    /// 64-bit average hash of a tiny luma thumbnail (8×8 from the ring buffer).
+    /// 64-bit perceptual hash of a tiny luma thumbnail.
     pub thumb_hash: u64,
     pub captured_at_ms: u64,
 }
@@ -50,7 +50,42 @@ pub enum StaleCheck {
     Reject(StaleRejectReason),
 }
 
-/// Tools that are safe without a screen fingerprint (launch / hotkey nav / wait).
+fn hotkey_keys(args: &serde_json::Value) -> String {
+    let val = args
+        .get("keys")
+        .or_else(|| args.get("key"))
+        .or_else(|| args.get("combo"));
+    let raw = match val {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+            .collect::<Vec<_>>()
+            .join("+"),
+        _ => String::new(),
+    };
+    raw.to_ascii_lowercase()
+        .replace(' ', "")
+        .replace("command", "cmd")
+        .replace("control", "ctrl")
+        .replace("option", "alt")
+}
+
+fn is_close_or_quit_chord(keys: &str) -> bool {
+    // Normalize modifier order for common close/quit chords.
+    let parts: Vec<&str> = keys.split('+').filter(|p| !p.is_empty()).collect();
+    let has = |name: &str| parts.iter().any(|p| *p == name);
+    let main = parts.last().copied().unwrap_or("");
+    match main {
+        "w" if has("cmd") || has("ctrl") => true, // includes shift/option variants
+        "q" if has("cmd") => true,
+        "f4" if has("alt") => true,
+        "enter" | "return" => parts.len() == 1,
+        _ => false,
+    }
+}
+
+/// Tools that must re-check the screen before acting.
 pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
     let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
     match tool.as_str() {
@@ -60,27 +95,17 @@ pub fn needs_screen_guard(tool: &str, args: &serde_json::Value) -> bool {
             args.get("action").and_then(|v| v.as_str()),
             Some("close" | "quit" | "force_quit")
         ),
-        "hotkey" | "press" | "press_key" | "keypress" | "key" | "escape" => {
-            let keys = args
-                .get("keys")
-                .or_else(|| args.get("key"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .replace(' ', "");
-            let keys = keys.replace("command", "cmd").replace("control", "ctrl");
-            // Close/quit chords, plus Enter after a confirm verb (accepts sheets).
-            matches!(
-                keys.as_str(),
-                "cmd+w"
-                    | "ctrl+w"
-                    | "cmd+q"
-                    | "alt+f4"
-                    | "cmd+shift+w"
-                    | "ctrl+shift+w"
-                    | "enter"
-                    | "return"
-            ) || args.get("confirm") == Some(&serde_json::json!(true))
+        "clipboard_write" => true,
+        "hotkey" | "press" | "press_key" | "keypress" | "key" | "escape" | "hold_key" => {
+            let keys = hotkey_keys(&args);
+            is_close_or_quit_chord(&keys)
+                || args.get("confirm") == Some(&serde_json::json!(true))
+                || args.get("spotlight") == Some(&serde_json::json!(true))
+                || args.get("paste") == Some(&serde_json::json!(true))
+                || keys == "cmd+v"
+                || keys == "ctrl+v"
+                || keys == "cmd+space"
+                || keys == "win+s"
         }
         _ => false,
     }
@@ -91,7 +116,8 @@ pub fn next_observation_id() -> u64 {
     NEXT_OBS_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Average-hash a luma buffer into a 64-bit fingerprint (8×8 downsample).
+/// Perceptual hash: 8×8 **block averages** (not single point samples) + brightness tag
+/// so uniform dark vs bright screens do not collide.
 pub fn thumb_hash_from_luma(luma: &[u8], width: usize, height: usize) -> u64 {
     if luma.is_empty() || width == 0 || height == 0 {
         return 0;
@@ -99,20 +125,36 @@ pub fn thumb_hash_from_luma(luma: &[u8], width: usize, height: usize) -> u64 {
     let mut samples = [0u8; 64];
     for row in 0..8 {
         for col in 0..8 {
-            let sx = (col * width) / 8;
-            let sy = (row * height) / 8;
-            let idx = sy * width + sx;
-            samples[row * 8 + col] = *luma.get(idx).unwrap_or(&0);
+            let x0 = (col * width) / 8;
+            let x1 = ((col + 1) * width) / 8;
+            let y0 = (row * height) / 8;
+            let y1 = ((row + 1) * height) / 8;
+            let mut sum = 0u32;
+            let mut n = 0u32;
+            for y in y0..y1.max(y0 + 1).min(height) {
+                for x in x0..x1.max(x0 + 1).min(width) {
+                    sum += u32::from(*luma.get(y * width + x).unwrap_or(&0));
+                    n += 1;
+                }
+            }
+            samples[row * 8 + col] = if n == 0 { 0 } else { (sum / n) as u8 };
         }
     }
     let mean: u32 = samples.iter().map(|&v| v as u32).sum::<u32>() / 64;
+    // Uniform frame: encode brightness so black ≠ white (classic aHash collapses).
+    if samples.iter().all(|&v| (v as i16 - samples[0] as i16).abs() <= 2) {
+        let m = u64::from(mean);
+        // Spread brightness across many bits so Hamming distance >> threshold.
+        return m.wrapping_mul(0x0101_0101_0101_0101) ^ 0xA5A5_A5A5_A5A5_A5A5;
+    }
     let mut hash = 0u64;
     for (i, &v) in samples.iter().enumerate() {
         if (v as u32) >= mean {
             hash |= 1u64 << i;
         }
     }
-    hash
+    // Fold mean into high nibble so near-uniform but distinct means still diverge.
+    hash ^ (u64::from(mean) << 56)
 }
 
 pub fn thumb_hash_from_frame(frame: &LumaFrame) -> u64 {
@@ -186,19 +228,15 @@ pub fn check_stale(
     {
         return StaleCheck::Reject(StaleRejectReason::WindowChanged);
     }
-    if !titles_compatible(&bound.window_title, &live.window_title)
-        && bound.window_hwnd != live.window_hwnd
-    {
+    // Tab / document title change with the same hwnd (e.g. YouTube → Gmail).
+    if !titles_compatible(&bound.window_title, &live.window_title) {
         return StaleCheck::Reject(StaleRejectReason::WindowChanged);
     }
-    // Closing tabs often drops window_count; a drop of ≥1 with same hwnd still warrants care
-    // for destructive hotkeys — caller decides via needs_screen_guard.
-    if bound.window_count > 0
-        && live.window_count > 0
-        && live.window_count + 1 < bound.window_count
-    {
-        // Multiple windows vanished — treat as structural change.
-        return StaleCheck::Reject(StaleRejectReason::WindowChanged);
+    // Window count collapsed (including → 0) or dropped by more than one.
+    if bound.window_count > 0 && live.window_count < bound.window_count {
+        if live.window_count == 0 || live.window_count + 1 < bound.window_count {
+            return StaleCheck::Reject(StaleRejectReason::WindowChanged);
+        }
     }
     if bound.thumb_hash != 0
         && live.thumb_hash != 0
@@ -269,7 +307,7 @@ impl BenchReport {
     }
 }
 
-/// Build a live fingerprint from a UIA snapshot + optional ring-buffer luma frame.
+/// Build a fingerprint from a UIA snapshot + optional ring-buffer luma frame.
 pub fn fingerprint_from_snapshot(
     snap: Option<&buadive_uia::UiSnapshot>,
     ring_frame: Option<&LumaFrame>,
@@ -287,40 +325,75 @@ pub fn fingerprint_from_snapshot(
             String::new(),
         ),
     };
-    let hash = ring_frame
-        .map(thumb_hash_from_frame)
-        .unwrap_or(0);
+    let hash = ring_frame.map(thumb_hash_from_frame).unwrap_or(0);
     build_fingerprint(process, hwnd, title, window_count, hash)
 }
 
-/// Sample bound (from plan-time snap) vs live (ring) and reject if the screen drifted.
-/// Capture stays off the critical path when the ring is warm — compare only.
+/// Sample bound (plan-time snap + plan ring) vs live (fresh snap + live ring).
+///
+/// - Bound hash comes only from `plan_ring` (never rebuilt from the live ring).
+/// - Live hwnd prefers the ring when it disagrees with a stale snap copy.
 pub fn guard_action(
     enabled: bool,
     tool: &str,
     args: &serde_json::Value,
     plan_snap: Option<&buadive_uia::UiSnapshot>,
     live_snap: Option<&buadive_uia::UiSnapshot>,
-    ring_frame: Option<&LumaFrame>,
-    window_count: u32,
+    plan_ring: Option<&LumaFrame>,
+    live_ring: Option<&LumaFrame>,
+    plan_window_count: u32,
+    live_window_count: u32,
 ) -> StaleCheck {
     if !enabled || !needs_screen_guard(tool, args) {
         return StaleCheck::Allow;
     }
-    let bound = fingerprint_from_snapshot(plan_snap, ring_frame, window_count);
-    let live = fingerprint_from_snapshot(
-        live_snap.or(plan_snap),
-        ring_frame,
-        window_count,
-    );
-    // Prefer hwnd/process from a fresher snap when available.
-    let mut live = live;
+    let bound = fingerprint_from_snapshot(plan_snap, plan_ring, plan_window_count);
+    let mut live = fingerprint_from_snapshot(live_snap, live_ring, live_window_count);
     if let Some(s) = live_snap {
         live.process_name = s.window.process_name.clone();
-        live.window_hwnd = s.window.hwnd;
         live.window_title = s.window.title.clone();
+        live.window_hwnd = s.window.hwnd;
+    }
+    // Ring is the freshest foreground hwnd signal when the snap was not refreshed.
+    if let Some(ring) = live_ring {
+        if ring.hwnd != 0 {
+            if live.window_hwnd == 0
+                || (bound.window_hwnd != 0
+                    && live_snap.is_some_and(|s| s.window.hwnd == bound.window_hwnd)
+                    && ring.hwnd != bound.window_hwnd)
+            {
+                live.window_hwnd = ring.hwnd;
+            }
+        }
+        if live.thumb_hash == 0 {
+            live.thumb_hash = thumb_hash_from_frame(ring);
+        }
     }
     check_stale(&bound, &live, DEFAULT_HASH_THRESHOLD)
+}
+
+/// Back-compat helper: single ring treated as **live** only (bound hash stays 0 unless plan_ring passed via full API).
+pub fn guard_action_live_ring(
+    enabled: bool,
+    tool: &str,
+    args: &serde_json::Value,
+    plan_snap: Option<&buadive_uia::UiSnapshot>,
+    live_snap: Option<&buadive_uia::UiSnapshot>,
+    live_ring: Option<&LumaFrame>,
+    live_window_count: u32,
+) -> StaleCheck {
+    let plan_wc = plan_snap.map(|_| live_window_count).unwrap_or(0);
+    guard_action(
+        enabled,
+        tool,
+        args,
+        plan_snap,
+        live_snap,
+        None,
+        live_ring,
+        plan_wc,
+        live_window_count,
+    )
 }
 
 /// Whether AX (named control) grounding is enough to skip attaching a screenshot.
@@ -354,7 +427,13 @@ pub fn speculation_still_valid(partial: &str, final_text: &str) -> bool {
     if p.is_empty() || f.is_empty() {
         return false;
     }
-    if p == f || f.starts_with(&p) || p.starts_with(&f) {
+    if p == f {
+        return true;
+    }
+    // Proper prefix only when the final continues the same words (word-boundary).
+    if f.starts_with(&p)
+        && (f.len() == p.len() || f.as_bytes().get(p.len()) == Some(&b' '))
+    {
         return true;
     }
     let pw: Vec<&str> = p.split_whitespace().collect();
@@ -362,12 +441,42 @@ pub fn speculation_still_valid(partial: &str, final_text: &str) -> bool {
     if pw.is_empty() || fw.is_empty() {
         return false;
     }
+    // First content verb / target must agree — blocks can→cancel, open→close, Chrome→Safari.
+    if pw[0] != fw[0] {
+        return false;
+    }
+    const ANTONYMS: &[(&str, &str)] = &[
+        ("open", "close"),
+        ("close", "open"),
+        ("start", "stop"),
+        ("stop", "start"),
+        ("launch", "quit"),
+        ("quit", "launch"),
+    ];
+    for (a, b) in ANTONYMS {
+        if pw.contains(a) && fw.contains(b) {
+            return false;
+        }
+    }
+    // Final is a refinement of the partial (every partial token appears in the final).
+    if pw.iter().all(|w| fw.contains(w)) {
+        return true;
+    }
+    // Distinct app / target tokens after a shared verb (open chrome vs open safari / firefox).
+    if pw.len() >= 2 && fw.len() >= 2 {
+        let p_targets: Vec<&str> = pw[1..].to_vec();
+        let f_targets: Vec<&str> = fw[1..].to_vec();
+        let shared_targets = p_targets.iter().filter(|t| f_targets.contains(t)).count();
+        if shared_targets == 0 {
+            return false;
+        }
+    }
     let shared = pw.iter().filter(|w| fw.contains(w)).count();
     let union = pw.len() + fw.len() - shared;
     if union == 0 {
         return false;
     }
-    (shared as f64 / union as f64) >= 0.55
+    (shared as f64 / union as f64) >= 0.7
 }
 
 fn normalize_utterance(s: &str) -> String {
@@ -388,7 +497,48 @@ fn normalize_utterance(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buadive_uia::{UiSnapshot, WindowInfo};
     use serde_json::json;
+
+    fn snap(process: &str, hwnd: isize, title: &str) -> UiSnapshot {
+        UiSnapshot {
+            window: WindowInfo {
+                hwnd,
+                process_name: process.into(),
+                title: title.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn frame_fill(hwnd: isize, fill: u8) -> LumaFrame {
+        LumaFrame {
+            hwnd,
+            bounds: (0, 0, 960, 540),
+            region: None,
+            luma: vec![fill; CV_W * CV_H],
+            edges: vec![0; CV_W * CV_H],
+        }
+    }
+
+    fn patterned(hwnd: isize, invert: bool) -> LumaFrame {
+        let mut luma = vec![0u8; CV_W * CV_H];
+        for y in 0..CV_H {
+            for x in 0..CV_W {
+                let on = (x / 12 + y / 7) % 2 == 0;
+                let v = if on { 220 } else { 20 };
+                luma[y * CV_W + x] = if invert { 255 - v } else { v };
+            }
+        }
+        LumaFrame {
+            hwnd,
+            bounds: (0, 0, 960, 540),
+            region: None,
+            luma,
+            edges: vec![0; CV_W * CV_H],
+        }
+    }
 
     #[test]
     fn unchanged_screen_allows_execute() {
@@ -438,7 +588,6 @@ mod tests {
 
     #[test]
     fn window_changed_rejects_double_close() {
-        // Plan bound to hwnd 10; before act the window is gone / replaced — covers double cmd+w/q.
         let bound = build_fingerprint("chrome", 10, "YouTube", 2, 0x3333);
         let live = build_fingerprint("chrome", 99, "New Tab", 1, 0x3333);
         assert_eq!(
@@ -448,8 +597,27 @@ mod tests {
     }
 
     #[test]
+    fn same_hwnd_tab_title_change_rejects() {
+        let bound = build_fingerprint("chrome", 10, "YouTube", 1, 0);
+        let live = build_fingerprint("chrome", 10, "Gmail", 1, 0);
+        assert_eq!(
+            check_stale(&bound, &live, DEFAULT_HASH_THRESHOLD),
+            StaleCheck::Reject(StaleRejectReason::WindowChanged)
+        );
+    }
+
+    #[test]
+    fn window_count_drop_to_zero_rejects() {
+        let bound = build_fingerprint("chrome", 10, "YouTube", 3, 0x1111);
+        let live = build_fingerprint("chrome", 10, "YouTube", 0, 0x1111);
+        assert_eq!(
+            check_stale(&bound, &live, DEFAULT_HASH_THRESHOLD),
+            StaleCheck::Reject(StaleRejectReason::WindowChanged)
+        );
+    }
+
+    #[test]
     fn hash_drift_rejects_coordinate_actions() {
-        // Both hashes non-zero; Hamming distance 64 > threshold 12.
         let bound = build_fingerprint("chrome", 10, "Maps", 1, 0x0000_0000_0000_0001);
         let live = build_fingerprint("chrome", 10, "Maps", 1, !0x0000_0000_0000_0001);
         assert_eq!(
@@ -459,11 +627,115 @@ mod tests {
     }
 
     #[test]
+    fn guard_rejects_app_switch_with_distinct_live_snap() {
+        let plan = snap("Google Chrome", 10, "YouTube");
+        let live = snap("Safari", 99, "Start Page");
+        let ring = frame_fill(99, 220);
+        let got = guard_action(
+            true,
+            "click",
+            &json!({"x": 40, "y": 80}),
+            Some(&plan),
+            Some(&live),
+            Some(&frame_fill(10, 40)),
+            Some(&ring),
+            1,
+            1,
+        );
+        assert!(matches!(got, StaleCheck::Reject(StaleRejectReason::AppSwitched)));
+    }
+
+    #[test]
+    fn guard_uses_plan_ring_hash_not_live_ring_for_bound() {
+        let same = snap("Google Chrome", 10, "Maps");
+        let plan_frame = patterned(10, false);
+        let live_frame = patterned(10, true);
+        let got = guard_action(
+            true,
+            "click",
+            &json!({"x": 12, "y": 34}),
+            Some(&same),
+            Some(&same),
+            Some(&plan_frame),
+            Some(&live_frame),
+            1,
+            1,
+        );
+        assert!(matches!(got, StaleCheck::Reject(StaleRejectReason::HashDrift)));
+    }
+
+    #[test]
+    fn guard_ring_hwnd_disagrees_with_stale_snap() {
+        let plan = snap("Google Chrome", 10, "YouTube");
+        let ring_other = frame_fill(77, 40);
+        let got = guard_action(
+            true,
+            "click",
+            &json!({"x": 1, "y": 2}),
+            Some(&plan),
+            Some(&plan), // stale copy of plan
+            Some(&frame_fill(10, 40)),
+            Some(&ring_other),
+            1,
+            1,
+        );
+        assert!(matches!(
+            got,
+            StaleCheck::Reject(StaleRejectReason::WindowChanged)
+        ));
+    }
+
+    #[test]
+    fn thumb_hash_block_avg_and_uniform_brightness() {
+        let dark = frame_fill(10, 10);
+        let bright = frame_fill(10, 240);
+        let hd = thumb_hash_from_frame(&dark);
+        let hb = thumb_hash_from_frame(&bright);
+        assert_ne!(hd, hb);
+        assert!(hash_distance(hd, hb) > DEFAULT_HASH_THRESHOLD);
+
+        let mut a = vec![0u8; CV_W * CV_H];
+        let mut b = vec![255u8; CV_W * CV_H];
+        // Only the old point-sample lattice matches — block avg must still diverge.
+        for row in 0..8 {
+            for col in 0..8 {
+                let sx = (col * CV_W) / 8;
+                let sy = (row * CV_H) / 8;
+                a[sy * CV_W + sx] = 80;
+                b[sy * CV_W + sx] = 80;
+            }
+        }
+        let ha = thumb_hash_from_luma(&a, CV_W, CV_H);
+        let hb2 = thumb_hash_from_luma(&b, CV_W, CV_H);
+        assert_ne!(ha, hb2);
+        assert!(hash_distance(ha, hb2) > DEFAULT_HASH_THRESHOLD);
+    }
+
+    #[test]
     fn needs_guard_for_destructive_and_clicks() {
         assert!(needs_screen_guard("click", &json!({"x": 1, "y": 2})));
+        assert!(needs_screen_guard("hotkey", &json!({"keys": "cmd+w"})));
         assert!(needs_screen_guard(
             "hotkey",
-            &json!({"keys": "cmd+w"})
+            &json!({"keys": ["cmd", "w"]})
+        ));
+        assert!(needs_screen_guard(
+            "hotkey",
+            &json!({"keys": "shift+cmd+w"})
+        ));
+        assert!(needs_screen_guard(
+            "hotkey",
+            &json!({"keys": "cmd+option+w"})
+        ));
+        assert!(needs_screen_guard("hold_key", &json!({"key": "cmd+w"})));
+        assert!(needs_screen_guard("confirm", &json!({})));
+        assert!(needs_screen_guard(
+            "paste",
+            &json!({"text": "secret"})
+        ));
+        assert!(needs_screen_guard(
+            "spotlight",
+            &json!({"query": "Mail"})
         ));
         assert!(needs_screen_guard(
             "window_control",
@@ -471,6 +743,24 @@ mod tests {
         ));
         assert!(!needs_screen_guard("open_app", &json!({"app": "Music"})));
         assert!(!needs_screen_guard("wait", &json!({"ms": 100})));
+    }
+
+    #[test]
+    fn confirm_after_app_switch_rejects() {
+        let plan = snap("Google Chrome", 10, "YouTube");
+        let live = snap("Safari", 99, "Start Page");
+        let got = guard_action(
+            true,
+            "confirm",
+            &json!({}),
+            Some(&plan),
+            Some(&live),
+            None,
+            None,
+            1,
+            1,
+        );
+        assert!(matches!(got, StaleCheck::Reject(StaleRejectReason::AppSwitched)));
     }
 
     #[test]
@@ -483,7 +773,10 @@ mod tests {
             "click",
             &json!({"x": 100, "y": 200})
         ));
-        assert!(ax_only_grounding_sufficient("launch", &json!({"app": "Music"})));
+        assert!(ax_only_grounding_sufficient(
+            "launch",
+            &json!({"app": "Music"})
+        ));
     }
 
     #[test]
@@ -498,6 +791,17 @@ mod tests {
             "Can you open chat?"
         ));
         assert!(!speculation_still_valid("Uh open another", "Close YouTube"));
+        assert!(!speculation_still_valid("open mail", "open mailbox"));
+        assert!(!speculation_still_valid("can", "cancel the payment"));
+        assert!(!speculation_still_valid(
+            "open chrome please now",
+            "close chrome please now"
+        ));
+        assert!(!speculation_still_valid(
+            "open open open chrome",
+            "open firefox browser now"
+        ));
+        assert!(!speculation_still_valid("Open Chrome", "Open Safari"));
     }
 
     #[test]
@@ -509,7 +813,6 @@ mod tests {
             "p95 {:.4} ms exceeds 20 ms budget",
             report.p95_ms
         );
-        // Sanity: pure compare should be << 1 ms even on slow CI.
         assert!(report.p95_ms < 1.0, "p95 unexpectedly high: {}", report.p95_ms);
     }
 }

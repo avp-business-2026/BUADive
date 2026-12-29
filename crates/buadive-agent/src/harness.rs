@@ -1179,7 +1179,30 @@ impl AgentHarness {
                         transition = Some(change);
                         continue 'planning;
                     }
+                    let was_partial = !input.is_final;
+                    let prev_text = input.text.clone();
                     self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                    // Same-utterance partial→final often skips agenda::route; still drop bad speculation.
+                    if was_partial && ev.is_final {
+                        if let Some(prev) = speculative_partial.take() {
+                            let check = if prev.is_empty() { prev_text.as_str() } else { prev.as_str() };
+                            if !crate::stale_screen::speculation_still_valid(check, &input.text) {
+                                goal_id = goal_id.wrapping_add(1).max(1);
+                                exec_gate.begin_goal(goal_id);
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("speculation discarded — final transcript differs (drain)");
+                                }
+                            }
+                        } else if !crate::stale_screen::speculation_still_valid(&prev_text, &input.text) {
+                            goal_id = goal_id.wrapping_add(1).max(1);
+                            exec_gate.begin_goal(goal_id);
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("speculation discarded — final transcript differs (drain)");
+                            }
+                        }
+                    } else if !ev.is_final {
+                        speculative_partial = Some(ev.text.clone());
+                    }
                 }
             }
             // Default: wait for end-of-utterance before planning. Real-time may break early only
@@ -1893,17 +1916,30 @@ impl AgentHarness {
                         final_summary = "Stopped (Esc twice).".into();
                         break 'planning;
                     }
-                    {
-                        let ring = buadive_cursor::FrameRing::global().latest();
-                        let ring_ref = ring.as_ref().map(|r| &r.frame);
+                    if crate::stale_screen::needs_screen_guard(tool, &args) {
+                        let plan_snap = last_snap.clone();
+                        let plan_ring = buadive_cursor::FrameRing::global().latest();
+                        let plan_wc = plan_snap.is_some() as u32;
+                        let live_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                        let live_ring = buadive_cursor::FrameRing::global().latest();
+                        let live_wc = self
+                            .executor
+                            .uia
+                            .list_windows()
+                            .await
+                            .ok()
+                            .map(|w| w.len() as u32)
+                            .unwrap_or(live_snap.is_some() as u32);
                         let stale = crate::stale_screen::guard_action(
                             cfg.stale_screen_guard,
                             tool,
                             &args,
-                            last_snap.as_ref(),
-                            last_snap.as_ref(),
-                            ring_ref,
-                            0,
+                            plan_snap.as_ref(),
+                            live_snap.as_ref(),
+                            plan_ring.as_ref().map(|r| &r.frame),
+                            live_ring.as_ref().map(|r| &r.frame),
+                            plan_wc.max(1),
+                            live_wc,
                         );
                         if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
                             if let Some(log) = cmd_log.as_mut() {
@@ -1912,9 +1948,13 @@ impl AgentHarness {
                                     reason.as_str()
                                 ));
                             }
-                            last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                            last_snap = live_snap.or(self.executor.uia.snapshot_foreground(90).await.ok());
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                             continue;
+                        }
+                        if live_snap.is_some() {
+                            last_snap = live_snap;
+                            exec_gate.note_dom_refreshed();
                         }
                     }
                     if !first_dispatch_recorded {
@@ -3638,6 +3678,51 @@ impl AgentHarness {
                                 .with_tool(&s_act.step.tool, s_act.step.args.clone()),
                             );
                             let stream_started = Instant::now();
+                            if crate::stale_screen::needs_screen_guard(&s_act.step.tool, &stream_args)
+                            {
+                                let plan_snap = last_snap.clone();
+                                let plan_ring = buadive_cursor::FrameRing::global().latest();
+                                let live_snap =
+                                    self.executor.uia.snapshot_foreground(90).await.ok();
+                                let live_ring = buadive_cursor::FrameRing::global().latest();
+                                let live_wc = self
+                                    .executor
+                                    .uia
+                                    .list_windows()
+                                    .await
+                                    .ok()
+                                    .map(|w| w.len() as u32)
+                                    .unwrap_or(live_snap.is_some() as u32);
+                                let stale = crate::stale_screen::guard_action(
+                                    cfg.stale_screen_guard,
+                                    &s_act.step.tool,
+                                    &stream_args,
+                                    plan_snap.as_ref(),
+                                    live_snap.as_ref(),
+                                    plan_ring.as_ref().map(|r| &r.frame),
+                                    live_ring.as_ref().map(|r| &r.frame),
+                                    plan_snap.is_some() as u32,
+                                    live_wc,
+                                );
+                                if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded(&format!(
+                                            "stale-screen guard (stream): {} — skip action",
+                                            reason.as_str()
+                                        ));
+                                    }
+                                    last_snap = live_snap
+                                        .or(self.executor.uia.snapshot_foreground(90).await.ok());
+                                    if last_snap.is_some() {
+                                        exec_gate.note_dom_refreshed();
+                                    }
+                                    continue;
+                                }
+                                if live_snap.is_some() {
+                                    last_snap = live_snap;
+                                    exec_gate.note_dom_refreshed();
+                                }
+                            }
                             let streamed = self
                                 .executor
                                 .execute_batch_step(
@@ -5261,6 +5346,50 @@ impl AgentHarness {
                         let observe_after = step_needs_observe[idx];
                         let is_watch_tool = matches!(planned.tool.as_str(), "wait" | "watch_dom");
                         let action_started = Instant::now();
+                        if crate::stale_screen::needs_screen_guard(&planned.tool, &planned.args) {
+                            let plan_snap = last_snap.clone();
+                            let plan_ring = buadive_cursor::FrameRing::global().latest();
+                            let live_snap =
+                                self.executor.uia.snapshot_foreground(90).await.ok();
+                            let live_ring = buadive_cursor::FrameRing::global().latest();
+                            let live_wc = self
+                                .executor
+                                .uia
+                                .list_windows()
+                                .await
+                                .ok()
+                                .map(|w| w.len() as u32)
+                                .unwrap_or(live_snap.is_some() as u32);
+                            let stale = crate::stale_screen::guard_action(
+                                cfg.stale_screen_guard,
+                                &planned.tool,
+                                &planned.args,
+                                plan_snap.as_ref(),
+                                live_snap.as_ref(),
+                                plan_ring.as_ref().map(|r| &r.frame),
+                                live_ring.as_ref().map(|r| &r.frame),
+                                plan_snap.is_some() as u32,
+                                live_wc,
+                            );
+                            if let crate::stale_screen::StaleCheck::Reject(reason) = stale {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded(&format!(
+                                        "stale-screen guard (planned): {} — skip action",
+                                        reason.as_str()
+                                    ));
+                                }
+                                last_snap = live_snap
+                                    .or(self.executor.uia.snapshot_foreground(90).await.ok());
+                                if last_snap.is_some() {
+                                    exec_gate.note_dom_refreshed();
+                                }
+                                continue;
+                            }
+                            if live_snap.is_some() {
+                                last_snap = live_snap;
+                                exec_gate.note_dom_refreshed();
+                            }
+                        }
                         let exec_res = {
                             let exec_fut = self.executor.execute_batch_step(
                                 &planned.tool,
