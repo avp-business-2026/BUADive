@@ -1876,6 +1876,20 @@ impl AgentHarness {
                     {
                         continue;
                     }
+                    // Pause BEFORE commit so open_app isn't stamped then skipped and
+                    // later rejected as a semantic duplicate (pause-after-commit-drops-open_app).
+                    if buadive_cursor::physical_input_pause_active() {
+                        if let Some(log) = cmd_log.as_mut() {
+                            log.discarded("paused — physical user input wins");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                        continue;
+                    }
+                    if buadive_cursor::escape_double_tap_stop() {
+                        buadive_cursor::clear_escape_double_tap();
+                        final_summary = "Stopped (Esc twice).".into();
+                        break 'planning;
+                    }
                     let verdict = exec_gate.check_and_commit(&DispatchCheck {
                         key: local_key,
                         action_cancel_generation: cancel_epoch,
@@ -1903,18 +1917,6 @@ impl AgentHarness {
                     }
                     if verdict != GateVerdict::Allow {
                         continue;
-                    }
-                    if buadive_cursor::physical_input_pause_active() {
-                        if let Some(log) = cmd_log.as_mut() {
-                            log.discarded("paused — physical user input wins");
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                        continue;
-                    }
-                    if buadive_cursor::escape_double_tap_stop() {
-                        buadive_cursor::clear_escape_double_tap();
-                        final_summary = "Stopped (Esc twice).".into();
-                        break 'planning;
                     }
                     if crate::stale_screen::needs_screen_guard(tool, &args) {
                         let plan_snap = last_snap.clone();
@@ -3635,6 +3637,21 @@ impl AgentHarness {
                         {
                             continue;
                         }
+                        if buadive_cursor::physical_input_pause_active() {
+                            if let Some(log) = cmd_log.as_mut() {
+                                log.discarded("paused — physical user input wins");
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                            continue;
+                        }
+                        if buadive_cursor::escape_double_tap_stop() {
+                            buadive_cursor::clear_escape_double_tap();
+                            final_summary = "Stopped (Esc twice).".into();
+                            let _ = emergency_release_all_inputs();
+                            exec_gate.on_cancel();
+                            self.hub.request_cancel();
+                            break None;
+                        }
                         let verdict = exec_gate.check_and_commit(&DispatchCheck {
                             key: skey,
                             action_cancel_generation: cancel_epoch,
@@ -4733,6 +4750,19 @@ impl AgentHarness {
                                 .as_ref()
                                 .filter(|t| t.valid)
                                 .map(|t| t.to_window_binding());
+                            if buadive_cursor::physical_input_pause_active() {
+                                if let Some(log) = cmd_log.as_mut() {
+                                    log.discarded("paused — physical user input wins");
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                                continue;
+                            }
+                            if buadive_cursor::escape_double_tap_stop() {
+                                buadive_cursor::clear_escape_double_tap();
+                                final_summary = "Stopped (Esc twice).".into();
+                                aborted = true;
+                                break;
+                            }
                             let verdict = if exec_gate.check_intent_generation(
                                 turn_intent_gen,
                                 self.hub.intent_generation(),

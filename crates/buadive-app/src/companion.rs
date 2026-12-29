@@ -4158,6 +4158,27 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     }
                     if !listen_deps.voice.is_listening() && listen_deps.voice.ui_state().ready {
                         listen_deps.voice.start_listening();
+                        // Same warm path as companion toggle_voice / notch listen.
+                        buadive_cursor::ensure_frame_ring_running();
+                        let cfg = listen_deps.config.read().clone();
+                        let providers = listen_deps
+                            .harness
+                            .providers
+                            .for_account(cfg.account_id(&cfg.provider))
+                            .with_cli_isolation(cfg.cli_isolation_enabled());
+                        let kind = cfg.provider.clone();
+                        let model = cfg.model.clone();
+                        let effort = cfg.reasoning_effort;
+                        let prompt = buadive_agent::harness::standby_system_prompt(&cfg);
+                        let byok = cfg.api().clone();
+                        listen_deps.runtime.spawn(async move {
+                            if kind.is_byok() {
+                                let _ = providers.warm_up_byok(kind.clone(), &byok).await;
+                            }
+                            let _ = providers
+                                .warm_up_session(kind, &model, effort, &prompt)
+                                .await;
+                        });
                         listen_deps.hub.send(buadive_core::SteerEvent::prepare_session(""));
                         listen_deps.open_companion_signal.store(true, Ordering::SeqCst);
                         crate::notch::wake();
@@ -4273,6 +4294,26 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         && pulse_deps.voice.ui_state().ready
                     {
                         pulse_deps.voice.start_listening();
+                        buadive_cursor::ensure_frame_ring_running();
+                        let cfg = pulse_deps.config.read().clone();
+                        let providers = pulse_deps
+                            .harness
+                            .providers
+                            .for_account(cfg.account_id(&cfg.provider))
+                            .with_cli_isolation(cfg.cli_isolation_enabled());
+                        let kind = cfg.provider.clone();
+                        let model = cfg.model.clone();
+                        let effort = cfg.reasoning_effort;
+                        let prompt = buadive_agent::harness::standby_system_prompt(&cfg);
+                        let byok = cfg.api().clone();
+                        pulse_deps.runtime.spawn(async move {
+                            if kind.is_byok() {
+                                let _ = providers.warm_up_byok(kind.clone(), &byok).await;
+                            }
+                            let _ = providers
+                                .warm_up_session(kind, &model, effort, &prompt)
+                                .await;
+                        });
                         pulse_deps.hub.send(buadive_core::SteerEvent::prepare_session(""));
                         crate::notch::wake();
                     }

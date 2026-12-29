@@ -238,6 +238,8 @@ pub fn window_tap(window: isize, x: i32, y: i32) -> Result<()> {
 
 /// Clicks at `(x, y)`, then returns the pointer to where the user left it.
 pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> Result<()> {
+    // Cover the click + restore settle so notch poll_cursor never treats Dive as physical.
+    crate::mark_synthetic_activity(std::time::Duration::from_millis(400));
     check_target(window, x, y)?;
     focus_if_given(window);
     let _restore = RestorePointer::new();
@@ -252,8 +254,10 @@ pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> 
 }
 
 pub fn hover_point(window: isize, x: i32, y: i32) -> Result<()> {
+    crate::mark_synthetic_activity(std::time::Duration::from_millis(400));
     check_target(window, x, y)?;
     focus_if_given(window);
+    let _guard = SyntheticPointerGuard::enter();
     move_to(x, y)?;
     pause(5);
     Ok(())

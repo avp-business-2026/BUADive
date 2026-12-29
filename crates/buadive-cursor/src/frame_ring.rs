@@ -4,7 +4,7 @@
 
 use crate::cv_watch::{capture_cv_frame, LumaFrame};
 use parking_lot::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +28,9 @@ struct RingInner {
 pub struct FrameRing {
     inner: Arc<RwLock<RingInner>>,
     running: Arc<AtomicBool>,
+    /// Bumped on stop/start so a stale sampler exits even if `running` flips true again
+    /// before its sleep ends.
+    generation: Arc<AtomicU64>,
 }
 
 impl FrameRing {
@@ -78,7 +81,7 @@ impl FrameRing {
         self.running.load(Ordering::Relaxed)
     }
 
-    /// Start background sampling at `interval`. Idempotent.
+    /// Start background sampling at `interval`. Idempotent while already running.
     pub fn start_sampler(&self, interval: Duration) {
         if self
             .running
@@ -87,11 +90,14 @@ impl FrameRing {
         {
             return;
         }
+        let sampler_gen = self.generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let ring = self.clone();
         let _ = thread::Builder::new()
             .name("buadive-frame-ring".into())
             .spawn(move || {
-                while ring.running.load(Ordering::Relaxed) {
+                while ring.running.load(Ordering::Relaxed)
+                    && ring.generation.load(Ordering::Relaxed) == sampler_gen
+                {
                     match capture_cv_frame(None) {
                         Ok(frame) => ring.push(frame),
                         Err(_) => {
@@ -105,6 +111,8 @@ impl FrameRing {
 
     pub fn stop_sampler(&self) {
         self.running.store(false, Ordering::SeqCst);
+        // Invalidate any in-flight sampler so a quick restart cannot leave two threads.
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 }
 

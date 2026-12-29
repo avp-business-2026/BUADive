@@ -265,6 +265,7 @@ fn mouse_abs_input(x: i32, y: i32, extra_flags: windows::Win32::UI::Input::Keybo
 /// When called inside a `BatchCursorScope`, restore is deferred until the batch finishes so
 /// hover-scoped hotkeys (like Blender `X` / `Shift+A`) target the clicked panel reliably.
 pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> Result<()> {
+    crate::mark_synthetic_activity(std::time::Duration::from_millis(400));
     super::ensure_not_confirm_dialog(window)?;
     let target = PointerTarget::at_with_shell(window, x, y, true)?;
     if window != 0 && !target.is_shell_surface {
@@ -305,10 +306,12 @@ pub fn mouse_click(window: isize, x: i32, y: i32, right: bool, double: bool) -> 
 
 /// Moves hover focus to `(x, y)` during a hover-scoped hotkey (e.g. Blender `Shift+A` in 3D Viewport).
 pub fn hover_point(window: isize, x: i32, y: i32) -> Result<()> {
+    crate::mark_synthetic_activity(std::time::Duration::from_millis(400));
     let _target = PointerTarget::at(window, x, y)?;
     if window != 0 {
         let _ = focus_window_by_hwnd(window);
     }
+    let _guard = SyntheticPointerGuard::enter();
     send_inputs(&[mouse_abs_input(x, y, Default::default())])?;
     std::thread::sleep(Duration::from_millis(5));
     Ok(())

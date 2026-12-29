@@ -69,6 +69,8 @@ pub struct NotchShared {
     pub config: Arc<RwLock<AppConfig>>,
     pub open_companion: Arc<AtomicBool>,
     pub quit: Arc<AtomicBool>,
+    /// Tokio handle for listen-path provider prewarm (Skydive-parity warm on mic open).
+    pub runtime: tokio::runtime::Handle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -230,11 +232,36 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
     Ok(())
 }
 
+fn warm_listen_path(shared: &NotchShared) {
+    buadive_cursor::ensure_frame_ring_running();
+    let cfg = shared.config.read().clone();
+    let providers = shared
+        .harness
+        .providers
+        .for_account(cfg.account_id(&cfg.provider))
+        .with_cli_isolation(cfg.cli_isolation_enabled());
+    let kind = cfg.provider.clone();
+    let model = cfg.model.clone();
+    let effort = cfg.reasoning_effort;
+    let prompt = buadive_agent::harness::standby_system_prompt(&cfg);
+    let byok = cfg.api().clone();
+    shared.runtime.spawn(async move {
+        if kind.is_byok() {
+            let _ = providers.warm_up_byok(kind.clone(), &byok).await;
+        }
+        let _ = providers
+            .warm_up_session(kind, &model, effort, &prompt)
+            .await;
+    });
+}
+
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
         st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
         if on {
+            // Skydive-parity: warm frame ring + HTTP/2 as soon as the mic opens.
+            warm_listen_path(&st.shared);
             // DIVE2 §1: Trigger concurrent UIA, readiness, and network preparation on mic activation!
             st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
         } else {
@@ -259,6 +286,7 @@ pub fn inject_voice_final(text: &str) {
         return;
     };
     // Warm the same path wake-word listen uses before the utterance.
+    warm_listen_path(&st.shared);
     st.shared
         .hub
         .send(buadive_core::SteerEvent::prepare_session(""));
@@ -288,6 +316,7 @@ fn start_listening_mic(hwnd: Window) {
         }
         st.shared.voice.start_listening();
         st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+        warm_listen_path(&st.shared);
         st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
         st.shared.open_companion.store(true, Ordering::SeqCst);
         st.last_tick = Instant::now();
@@ -665,7 +694,8 @@ fn tick_notch_animation(hwnd: Window) {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
-            buadive_cursor::clear_escape_double_tap();
+            // Leave escape_double_tap_stop set so the harness can record
+            // "Stopped (Esc twice)." — harness clears the flag.
         } else if live.running && !synthetic_esc && esc {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();

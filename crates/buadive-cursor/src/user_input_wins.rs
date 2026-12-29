@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static PHYSICAL_PAUSE: AtomicBool = AtomicBool::new(false);
 static PHYSICAL_PAUSE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_ESC_DOWN_MS: AtomicU64 = AtomicU64::new(0);
+static ESC_WAS_DOWN: AtomicBool = AtomicBool::new(false);
 static ESC_DOUBLE_STOP: AtomicBool = AtomicBool::new(false);
 static SYNTHETIC_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -27,8 +28,7 @@ fn now_ms() -> u64 {
 /// Mark that Dive itself is injecting input (ignored by physical-input detectors).
 pub fn mark_synthetic_activity(hold: Duration) {
     let until = now_ms().saturating_add(hold.as_millis() as u64);
-    SYNTHETIC_UNTIL_MS
-        .fetch_max(until, Ordering::AcqRel);
+    SYNTHETIC_UNTIL_MS.fetch_max(until, Ordering::AcqRel);
 }
 
 pub fn is_synthetic_activity_active() -> bool {
@@ -37,7 +37,7 @@ pub fn is_synthetic_activity_active() -> bool {
 
 /// Record physical mouse/keyboard activity — pauses agent actions briefly.
 pub fn note_physical_input() {
-    if is_synthetic_activity_active() {
+    if is_synthetic_activity_active() || crate::input::is_synthetic_pointer_active() {
         return;
     }
     PHYSICAL_PAUSE.store(true, Ordering::Release);
@@ -65,18 +65,28 @@ pub fn clear_physical_pause() {
     PHYSICAL_PAUSE_UNTIL_MS.store(0, Ordering::Release);
 }
 
-/// Feed Esc key-down edges. Returns true when Esc was pressed twice within 1 second
-/// (hard-stop). Ignores synthetic Escape.
+/// Feed Esc key state. Counts **rising edges** only (false→true), so a held Esc polled every
+/// 16 ms is one press — not an Esc-twice. `synthetic` is Dive's own Escape hotkey; general
+/// synthetic mouse/hotkey activity does **not** swallow physical Esc (hard-stop must win).
 pub fn note_escape_edge(is_down: bool, synthetic: bool) -> bool {
-    if synthetic || is_synthetic_activity_active() {
-        return false;
+    if synthetic {
+        if !is_down {
+            ESC_WAS_DOWN.store(false, Ordering::Release);
+        }
+        return ESC_DOUBLE_STOP.load(Ordering::Acquire);
     }
+    let was_down = ESC_WAS_DOWN.swap(is_down, Ordering::AcqRel);
     if !is_down {
         return ESC_DOUBLE_STOP.load(Ordering::Acquire);
     }
+    if was_down {
+        // Level still held — not a new press.
+        return ESC_DOUBLE_STOP.load(Ordering::Acquire);
+    }
+    // Rising edge.
     let now = now_ms();
     let prev = LAST_ESC_DOWN_MS.swap(now, Ordering::AcqRel);
-    if prev != 0 && now.saturating_sub(prev) <= ESC_DOUBLE_WINDOW_MS && now != prev {
+    if prev != 0 && now.saturating_sub(prev) <= ESC_DOUBLE_WINDOW_MS {
         ESC_DOUBLE_STOP.store(true, Ordering::Release);
         return true;
     }
@@ -90,6 +100,7 @@ pub fn escape_double_tap_stop() -> bool {
 pub fn clear_escape_double_tap() {
     ESC_DOUBLE_STOP.store(false, Ordering::Release);
     LAST_ESC_DOWN_MS.store(0, Ordering::Release);
+    ESC_WAS_DOWN.store(false, Ordering::Release);
 }
 
 /// Test helper: reset all flags.
@@ -105,7 +116,7 @@ static LAST_CURSOR: Mutex<Option<(i32, i32, Instant)>> = Mutex::new(None);
 
 /// Compare current cursor to last sample; if it moved while Dive is idle, treat as physical.
 pub fn poll_cursor_as_physical(x: i32, y: i32) {
-    if is_synthetic_activity_active() {
+    if is_synthetic_activity_active() || crate::input::is_synthetic_pointer_active() {
         *LAST_CURSOR.lock() = Some((x, y, Instant::now()));
         return;
     }
@@ -121,31 +132,67 @@ pub fn poll_cursor_as_physical(x: i32, y: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use std::thread;
     use std::time::Duration;
 
+    // Process-wide atomics — serialize these tests so parallel cargo threads don't race.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn esc_twice_within_one_second_stops() {
+        let _guard = TEST_LOCK.lock().unwrap();
         reset_for_tests();
-        assert!(!note_escape_edge(true, false));
+        assert!(!note_escape_edge(true, false)); // press 1
+        assert!(!note_escape_edge(false, false)); // release
         thread::sleep(Duration::from_millis(30));
-        assert!(note_escape_edge(true, false));
+        assert!(note_escape_edge(true, false)); // press 2
         assert!(escape_double_tap_stop());
         clear_escape_double_tap();
         assert!(!escape_double_tap_stop());
     }
 
     #[test]
+    fn esc_held_level_is_one_press() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_for_tests();
+        assert!(!note_escape_edge(true, false));
+        // Simulate 16ms notch polls while held.
+        assert!(!note_escape_edge(true, false));
+        assert!(!note_escape_edge(true, false));
+        assert!(!escape_double_tap_stop());
+        assert!(!note_escape_edge(false, false));
+        thread::sleep(Duration::from_millis(30));
+        assert!(note_escape_edge(true, false));
+        assert!(escape_double_tap_stop());
+    }
+
+    #[test]
     fn synthetic_esc_does_not_stop() {
+        let _guard = TEST_LOCK.lock().unwrap();
         reset_for_tests();
         assert!(!note_escape_edge(true, true));
+        assert!(!note_escape_edge(false, true));
         thread::sleep(Duration::from_millis(30));
         assert!(!note_escape_edge(true, true));
         assert!(!escape_double_tap_stop());
     }
 
     #[test]
+    fn physical_esc_counts_during_synthetic_mouse() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_for_tests();
+        mark_synthetic_activity(Duration::from_millis(400));
+        assert!(!note_escape_edge(true, false));
+        assert!(!note_escape_edge(false, false));
+        thread::sleep(Duration::from_millis(30));
+        assert!(note_escape_edge(true, false));
+        assert!(escape_double_tap_stop());
+    }
+
+    #[test]
     fn physical_input_pauses_then_clears() {
+        let _guard = TEST_LOCK.lock().unwrap();
         reset_for_tests();
         note_physical_input();
         assert!(physical_input_pause_active());
