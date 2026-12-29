@@ -445,7 +445,52 @@ pub fn goal_requests_quit_or_close_app(goal: &str) -> bool {
         || (low.contains("close") && low.contains("chrome") && !low.contains("tab"))
 }
 
-/// URLs / apps that reopen Accessibility Settings — blocked once AX is known missing.
+/// Live `AXIsProcessTrusted()` (macOS). Other platforms report trusted (no AX gate).
+pub fn accessibility_permission_missing() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        !buadive_uia::ax::trusted()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// User explicitly asked to open System Settings / Preferences (must never be treated as a loop).
+pub fn goal_requests_open_system_settings(goal: &str) -> bool {
+    let low = goal.to_ascii_lowercase();
+    let asks = ["open ", "launch ", "start ", "go to ", "show ", "open the "]
+        .iter()
+        .any(|p| low.contains(p));
+    if !asks {
+        return false;
+    }
+    low.contains("system settings")
+        || low.contains("system preferences")
+        || (low.contains("settings")
+            && !low.contains("chrome")
+            && !low.contains("firefox")
+            && !low.contains("edge")
+            && !low.contains("discord")
+            && !low.contains("slack"))
+}
+
+/// Block Settings/Accessibility opens only after this run already hit a real AX permission
+/// failure — never when the user asked to open System Settings.
+pub fn should_block_accessibility_settings_loop(
+    accessibility_blocked: bool,
+    tool: &str,
+    args: &Value,
+    goal: &str,
+) -> bool {
+    accessibility_blocked
+        && is_accessibility_settings_loop(tool, args)
+        && !goal_requests_open_system_settings(goal)
+}
+
+/// URLs / apps that reopen Accessibility Settings — only blocked after a real AX failure
+/// this run (see [`should_block_accessibility_settings_loop`]).
 pub fn is_accessibility_settings_loop(tool: &str, args: &Value) -> bool {
     let (tool, args) = crate::skydive_verbs::expand_skydive_verb(tool, args);
     match tool.as_str() {
@@ -657,6 +702,34 @@ mod tests {
         ));
         assert!(looks_like_accessibility_error(
             "Accessibility permission is off. Please go to System Settings"
+        ));
+    }
+
+    #[test]
+    fn user_open_system_settings_never_blocked_as_loop() {
+        let args = json!({"app": "System Settings"});
+        assert!(goal_requests_open_system_settings("Open System Settings"));
+        assert!(goal_requests_open_system_settings("Can you open System Settings?"));
+        // Without a prior AX failure this run, Settings open is never a loop.
+        assert!(!should_block_accessibility_settings_loop(
+            false,
+            "open_app",
+            &args,
+            "click Submit"
+        ));
+        // User goal wins even if AX was previously blocked this run.
+        assert!(!should_block_accessibility_settings_loop(
+            true,
+            "open_app",
+            &args,
+            "Open System Settings"
+        ));
+        // Model inventing Settings after AX failure is blocked.
+        assert!(should_block_accessibility_settings_loop(
+            true,
+            "open_app",
+            &args,
+            "click Submit"
         ));
     }
 }

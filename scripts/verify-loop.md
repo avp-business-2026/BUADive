@@ -1,7 +1,7 @@
 # BUA Dive iterative verify loop
 
 Goal: Tier 1 pass rate ≥ **97%**, with **zero** duplicate / stale / correction /
-noise destructive actions, and speech-final→first-action **p50 &lt; 1 s**, or stop
+noise destructive actions, and model-path observable-effect **p50 &lt; 1 s**, or stop
 after **5** iterations with a written leftover list.
 
 You (human) run Mac; the agent fixes code from your report. Cloud agents cannot
@@ -28,8 +28,9 @@ defaults to 20s and still emits an incremental `verify-report.json`.
 ./scripts/verify-mac.sh --out ~/Desktop/buadive-verify-$(date +%Y%m%d-%H%M%S)
 ```
 
-Full suite: **136 commands × 3 repeats ≈ 408 samples** (Tier 1 manifest v1).
-Expect ~5+ minutes depending on settle times and provider latency.
+Full suite: **≥120 commands × 3 repeats ≥ 360 samples** (Tier 1 manifest;
+currently 140 × 3 = 420). Expect ~5+ minutes depending on settle times and
+provider latency.
 
 Quick smoke before a full run:
 
@@ -65,7 +66,7 @@ Stop when **all** of these hold:
 | Gate | Target |
 | --- | --- |
 | `pass_rate` | ≥ 0.97 |
-| `p50` speech-final→first-action | &lt; 1000 ms |
+| `p50` model-path observable (b) | &lt; 1000 ms |
 | `zero_duplicate_destructive` | true |
 | `zero_stale_plan` | true |
 | `zero_correction_destructive` | true |
@@ -91,10 +92,13 @@ clusters, suspected root causes, and deferred Tier 2 work.
 
 Documented in the manifest (`timing`) and echoed in every report:
 
-- Clock: `CommandLogEntry` Instant from speech-final (`timing: speech-final`)
-- Metric: ms to `timing: first-action`
+- **(a) action_complete**: commands.log `final: … (N ms)` — speech-final → action-complete
+- **(b) observable**: harness wall clock submit → frontmost/window effect (~10 ms poll)
+- Path split: local **fast-path** vs **model-path**; gate `p50_ok` uses model-path **(b)**
+  (falls back to action_complete when no frontmost expect)
+- Suspicious: any pool with p50 &lt; 5 ms is flagged (fast-path first-action often ~0)
 - Warmup: first 3 items excluded from p50/p95
-- Excluded from latency pool: noise/correction with no first-action; runs with no action
+- Excluded: noise/correction; setup/restore says
 
 ## Related
 

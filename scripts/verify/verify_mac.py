@@ -6,13 +6,15 @@ parses ~/Library/Application Support/BUADive-Computer/logs/commands.log, and
 emits markdown + JSON reports with failure clustering.
 
 Timing method (benchmark-checklist):
-  clock     : Rust Instant elapsed from CommandLogEntry::begin at speech-final
-  metric    : ms from `timing: speech-final` to `timing: first-action` in the same block
-  warmup    : first N items (default 3) excluded from p50/p95
-  repeats   : each manifest item run `repeats_per_item` times (default 3)
-  excluded  : setup/restore utterances; noise/correction items with no first-action;
-              runs that never logged first-action (counted as error, not latency)
-  limiter   : end-to-end agent path (provider + local/AX); micro guard bench is separate
+  (a) action_complete : commands.log `final: … (N ms)` — speech-final → action-complete
+  (b) observable      : harness wall clock submit → frontmost/window observable effect
+                        (polled every ~10 ms); gate p50<1s on model-path (b)
+  first_action        : speech-final → first-action (legacy; often ~0 for local fast-path)
+  path split          : local fast-path vs model/streamed/planned
+  suspicious          : any pool with p50 < 5 ms is flagged in the report
+  warmup              : first N items excluded from p50/p95
+  repeats             : each manifest item × repeats_per_item (default 3)
+  n_min               : >=120 items × 3 => >=360 samples for full tier-1
 """
 
 from __future__ import annotations
@@ -294,6 +296,17 @@ def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, 
             or block.final_status in ("success", "failure")
         )
         return ok, f"discarded={block.discarded} destructive={destructive_actions(block)}"
+    if kind == "final_success":
+        ok = block.final_status == "success"
+        return ok, f"final_status={block.final_status!r}"
+    if kind == "no_discarded_contains":
+        needle = str(expect.get("contains", "")).lower()
+        hit = [d for d in block.discarded if needle in d.lower()]
+        return len(hit) == 0, f"discarded hit={hit}"
+    if kind == "log_not_contains":
+        needle = str(expect.get("contains", "")).lower()
+        ok = needle not in block.raw.lower()
+        return ok, f"log must not contain {needle!r}"
     return False, f"unknown expect type {kind}"
 
 
@@ -304,9 +317,49 @@ class ItemResult:
     say: str
     repeat: int
     passed: bool
-    latency_ms: int | None
+    latency_ms: int | None  # legacy first-action
     failures: list[str] = field(default_factory=list)
     cluster: str | None = None
+    path: str = "none"  # fast-path | model-path | none
+    latency_action_complete_ms: int | None = None
+    latency_observable_ms: int | None = None
+
+
+def path_kind(block: LogBlock | None) -> str:
+    if block is None or not block.actions:
+        return "none"
+    if any(src == "local fast-path" for src, _ in block.actions):
+        return "fast-path"
+    return "model-path"
+
+
+def action_complete_ms(block: LogBlock | None) -> int | None:
+    if block is None or block.final_ms is None:
+        return None
+    return max(0, int(block.final_ms))
+
+
+def frontmost_expect_needle(cmd: dict) -> str | None:
+    for exp in cmd.get("expect") or []:
+        if exp.get("type") == "frontmost_process":
+            return str(exp.get("contains") or "").strip()
+    return None
+
+
+def poll_observable_frontmost(
+    needle: str, submit_t: float, timeout_s: float = 5.0
+) -> int | None:
+    """Wall-clock ms from submit until frontmost contains needle (~10 ms poll)."""
+    if not needle:
+        return None
+    needle_l = needle.lower()
+    deadline = submit_t + timeout_s
+    while time.perf_counter() < deadline:
+        front = frontmost_process().lower()
+        if needle_l in front:
+            return max(0, int((time.perf_counter() - submit_t) * 1000))
+        time.sleep(0.01)
+    return None
 
 
 def cluster_failure(failures: list[str], category: str) -> str:
@@ -367,32 +420,67 @@ def run_say_step(
     say: str,
     settle_ms: int,
     hard_timeout_s: float = ITEM_HARD_TIMEOUT_S,
-) -> tuple[LogBlock | None, bool]:
-    """Returns (block, timed_out). On timeout dismisses Confirm and stops the agent."""
+    observable_needle: str | None = None,
+) -> tuple[LogBlock | None, bool, int | None, float]:
+    """Returns (block, timed_out, observable_ms, submit_perf_counter).
+
+    On timeout dismisses Confirm and stops the agent. When `observable_needle` is
+    set, polls frontmost every ~10 ms from submit until match or timeout.
+    """
     before = (
         len(parse_commands_log(log_path.read_text(errors="replace")))
         if log_path.exists()
         else 0
     )
+    submit_t = time.perf_counter()
     control_say(buadive, say)
+    obs_ms: int | None = None
+    if observable_needle:
+        obs_ms = poll_observable_frontmost(
+            observable_needle, submit_t, timeout_s=min(hard_timeout_s, 8.0)
+        )
     timeout = max(hard_timeout_s, settle_ms / 1000.0 + 2.0)
-    block, timed_out = wait_for_new_block(log_path, before, timeout_s=timeout)
+    # Remaining wait for log block after observable poll.
+    remaining = max(0.5, timeout - (time.perf_counter() - submit_t))
+    block, timed_out = wait_for_new_block(log_path, before, timeout_s=remaining)
     if timed_out:
         dismiss_buadive_confirm_dialog()
         control_stop(buadive)
         time.sleep(0.4)
         dismiss_buadive_confirm_dialog()
     else:
-        # Extra settle for UI/OS state.
         time.sleep(min(settle_ms / 1000.0, 3.0))
-    return block, timed_out
+    return block, timed_out, obs_ms, submit_t
+
+
+def _latency_pool_stats(xs: list[int]) -> dict[str, Any]:
+    def pct(vals: list[int], p: float) -> float | None:
+        if not vals:
+            return None
+        vals = sorted(vals)
+        if len(vals) == 1:
+            return float(vals[0])
+        k = (len(vals) - 1) * p
+        f = int(k)
+        c = min(f + 1, len(vals) - 1)
+        return vals[f] + (vals[c] - vals[f]) * (k - f)
+
+    p50 = pct(xs, 0.50)
+    return {
+        "n": len(xs),
+        "p50": p50,
+        "p95": pct(xs, 0.95),
+        "min": min(xs) if xs else None,
+        "max": max(xs) if xs else None,
+        "mean": statistics.fmean(xs) if xs else None,
+        "suspicious_p50_lt_5ms": p50 is not None and p50 < 5.0,
+    }
 
 
 def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Path) -> dict:
     repeats = int(manifest.get("repeats_per_item", 3))
     warmup = int(manifest.get("timing", {}).get("warmup_items", 3))
     results: list[ItemResult] = []
-    latencies: list[int] = []
     item_index = 0
     policy_path = enable_verify_confirm_policy()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -401,7 +489,6 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
         for cmd in manifest["commands"]:
             for rep in range(repeats):
                 item_index += 1
-                # setup
                 for step in cmd.get("setup") or []:
                     run_say_step(
                         buadive,
@@ -409,7 +496,6 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         step["say"],
                         int(step.get("settle_ms", 2000)),
                     )
-                # Noise / pure cancel: often never starts a run (no log block) — use a short wait.
                 soft_timeout = (
                     min(ITEM_HARD_TIMEOUT_S, 4.0)
                     if cmd["category"] in {"noise", "correction"}
@@ -420,12 +506,14 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                     )
                     else ITEM_HARD_TIMEOUT_S
                 )
-                block, timed_out = run_say_step(
+                obs_needle = frontmost_expect_needle(cmd)
+                block, timed_out, obs_ms, _submit_t = run_say_step(
                     buadive,
                     log_path,
                     cmd["say"],
                     int(cmd.get("settle_ms", 2500)),
                     hard_timeout_s=soft_timeout,
+                    observable_needle=obs_needle,
                 )
                 failures = []
                 noise_no_run = (
@@ -446,7 +534,6 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         if not ok:
                             failures.append(f"{exp['type']}: {detail}")
                 elif noise_no_run:
-                    # No run started → no actions. Satisfies no_actions / ignored_or_noise.
                     for exp in cmd.get("expect") or []:
                         if exp["type"] in {
                             "no_actions",
@@ -456,7 +543,6 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         }:
                             continue
                         failures.append(f"{exp['type']}: no log block (noise no-op)")
-                # Global invariants
                 if block:
                     if cmd["category"] == "noise" and block.actions:
                         failures.append(f"noise_executed: tools={tools_in(block)}")
@@ -483,7 +569,8 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         )
 
                 lat = first_action_latency_ms(block) if block else None
-                # restore (best-effort)
+                complete_ms = action_complete_ms(block)
+                path = path_kind(block)
                 for step in cmd.get("restore") or []:
                     try:
                         run_say_step(
@@ -500,6 +587,10 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                 cl = None if passed else cluster_failure(failures, cmd["category"])
                 if timed_out and cl is None:
                     cl = "item_timeout"
+                include_latency = (
+                    item_index > warmup
+                    and cmd["category"] not in {"noise", "correction"}
+                )
                 results.append(
                     ItemResult(
                         id=cmd["id"],
@@ -507,31 +598,24 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         say=cmd["say"],
                         repeat=rep,
                         passed=passed,
-                        latency_ms=lat,
+                        latency_ms=lat if include_latency else None,
                         failures=failures,
                         cluster=cl,
+                        path=path,
+                        latency_action_complete_ms=complete_ms if include_latency else None,
+                        latency_observable_ms=obs_ms if include_latency else None,
                     )
                 )
-                if item_index > warmup and lat is not None and cmd["category"] not in {
-                    "noise",
-                    "correction",
-                }:
-                    latencies.append(lat)
-
-                # Incremental report after every item so killed/partial runs are usable.
-                summarize(
-                    manifest, results, latencies, out_dir, mode="live-partial"
-                )
+                summarize(manifest, results, out_dir, mode="live-partial")
     finally:
         clear_verify_confirm_policy(policy_path)
 
-    return summarize(manifest, results, latencies, out_dir, mode="live")
+    return summarize(manifest, results, out_dir, mode="live")
 
 
 def summarize(
     manifest: dict,
     results: list[ItemResult],
-    latencies: list[int],
     out_dir: Path,
     mode: str,
 ) -> dict:
@@ -543,44 +627,86 @@ def summarize(
         if not r.passed and r.cluster:
             clusters[r.cluster].append(asdict(r))
 
-    def pct(xs: list[int], p: float) -> float | None:
-        if not xs:
-            return None
-        xs = sorted(xs)
-        if len(xs) == 1:
-            return float(xs[0])
-        k = (len(xs) - 1) * p
-        f = int(k)
-        c = min(f + 1, len(xs) - 1)
-        return xs[f] + (xs[c] - xs[f]) * (k - f)
+    def collect(metric: str, path_filter: str | None = None) -> list[int]:
+        out: list[int] = []
+        for r in results:
+            if path_filter is not None and r.path != path_filter:
+                continue
+            if metric == "first_action" and r.latency_ms is not None:
+                out.append(int(r.latency_ms))
+            elif metric == "action_complete" and r.latency_action_complete_ms is not None:
+                out.append(int(r.latency_action_complete_ms))
+            elif metric == "observable" and r.latency_observable_ms is not None:
+                out.append(int(r.latency_observable_ms))
+        return out
 
-    p50 = pct(latencies, 0.50)
-    p95 = pct(latencies, 0.95)
+    first_all = _latency_pool_stats(collect("first_action"))
+    complete_all = _latency_pool_stats(collect("action_complete"))
+    obs_all = _latency_pool_stats(collect("observable"))
+    complete_fast = _latency_pool_stats(collect("action_complete", "fast-path"))
+    complete_model = _latency_pool_stats(collect("action_complete", "model-path"))
+    obs_fast = _latency_pool_stats(collect("observable", "fast-path"))
+    obs_model = _latency_pool_stats(collect("observable", "model-path"))
+
     targets = manifest.get("targets", {})
+    p50_gate_ms = float(targets.get("p50_observable_model_ms", targets.get("p50_first_action_ms", 1000)))
+    n_min = int(manifest.get("timing", {}).get("n_min", 360))
+    # Gate p50<1s on model-path observable (b). Fall back to action_complete if no frontmost expect.
+    # Skip the gate when this run produced no model-path samples (e.g. fast-path-only smoke).
+    model_gate_pool = obs_model if obs_model["n"] > 0 else complete_model
+    model_p50 = model_gate_pool["p50"]
+    model_gate_applies = model_gate_pool["n"] > 0
+    suspicious = [
+        name
+        for name, pool in (
+            ("first_action", first_all),
+            ("action_complete", complete_all),
+            ("action_complete_fast_path", complete_fast),
+            ("action_complete_model_path", complete_model),
+            ("observable", obs_all),
+            ("observable_fast_path", obs_fast),
+            ("observable_model_path", obs_model),
+        )
+        if pool.get("suspicious_p50_lt_5ms")
+    ]
+
     gates = {
         "pass_rate_ok": pass_rate >= float(targets.get("pass_rate", 0.97)),
-        "p50_ok": p50 is not None and p50 < float(targets.get("p50_first_action_ms", 1000)),
-        "zero_duplicate_destructive": all(
-            "duplicate_destructive" not in (r.failures and " ".join(r.failures) or "")
-            and r.cluster != "duplicate_destructive"
-            for r in results
+        "p50_ok": (not model_gate_applies)
+        or (model_p50 is not None and model_p50 < p50_gate_ms),
+        "p50_gate_metric": (
+            "observable_model_path"
+            if obs_model["n"] > 0
+            else ("action_complete_model_path" if complete_model["n"] > 0 else "n/a")
         ),
-        "zero_stale_plan": all(r.cluster != "stale_plan_leak" for r in results),
-        "zero_correction_destructive": all(
-            r.cluster != "correction_destructive" for r in results
+        "p50_gate_value_ms": model_p50,
+        "zero_duplicate_destructive": not any(
+            r.cluster == "duplicate_destructive" for r in results
         ),
-        "zero_noise_actions": all(r.cluster != "noise_executed" for r in results),
-        "n_latency_samples": len(latencies),
+        "zero_stale_plan": not any(r.cluster == "stale_plan_leak" for r in results),
+        "zero_correction_destructive": not any(
+            r.cluster == "correction_destructive" for r in results
+        ),
+        "zero_noise_actions": not any(r.cluster == "noise_executed" for r in results),
+        "n_latency_samples": complete_all["n"],
+        "n_latency_samples_ok": complete_all["n"] >= n_min
+        or mode.endswith("partial")
+        or mode == "parse-only",
+        "suspicious_metrics": suspicious,
+        "suspicious_metrics_flagged": len(suspicious) > 0,
     }
-    # Recompute zero_* carefully
-    gates["zero_duplicate_destructive"] = not any(
-        r.cluster == "duplicate_destructive" for r in results
-    )
-    gates["zero_stale_plan"] = not any(r.cluster == "stale_plan_leak" for r in results)
-    gates["zero_correction_destructive"] = not any(
-        r.cluster == "correction_destructive" for r in results
-    )
-    gates["zero_noise_actions"] = not any(r.cluster == "noise_executed" for r in results)
+
+    timing_method = {
+        **(manifest.get("timing") or {}),
+        "metrics": {
+            "action_complete": "commands.log final: … (N ms) — speech-final → action-complete",
+            "observable": "harness wall clock submit → frontmost/window effect (~10 ms poll)",
+            "first_action": "legacy speech-final → first-action (often ~0 on local fast-path)",
+        },
+        "path_split": ["fast-path", "model-path"],
+        "gate": "p50_ok uses model-path observable (b); falls back to action_complete",
+        "suspicious": "any pool with p50 < 5 ms is flagged",
+    }
 
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -592,15 +718,30 @@ def summarize(
             "passed": passed,
             "failed": total - passed,
             "pass_rate": round(pass_rate, 4),
+            "manifest_commands": len(manifest.get("commands") or []),
+            "repeats_per_item": int(manifest.get("repeats_per_item", 3)),
         },
         "latency_ms": {
-            "n": len(latencies),
-            "p50": p50,
-            "p95": p95,
-            "min": min(latencies) if latencies else None,
-            "max": max(latencies) if latencies else None,
-            "mean": statistics.fmean(latencies) if latencies else None,
-            "method": manifest.get("timing"),
+            # Keep legacy keys pointing at action_complete for older readers.
+            "n": complete_all["n"],
+            "p50": complete_all["p50"],
+            "p95": complete_all["p95"],
+            "min": complete_all["min"],
+            "max": complete_all["max"],
+            "mean": complete_all["mean"],
+            "method": timing_method,
+            "first_action": first_all,
+            "action_complete": {
+                "all": complete_all,
+                "fast_path": complete_fast,
+                "model_path": complete_model,
+            },
+            "observable": {
+                "all": obs_all,
+                "fast_path": obs_fast,
+                "model_path": obs_model,
+            },
+            "suspicious_p50_lt_5ms": suspicious,
         },
         "gates": gates,
         "clusters": {k: v for k, v in sorted(clusters.items(), key=lambda kv: -len(kv[1]))},
@@ -609,30 +750,56 @@ def summarize(
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = out_dir / "verify-report.json"
-    md_path = out_dir / "verify-report.md"
-    json_path.write_text(json.dumps(report, indent=2) + "\n")
-    md_path.write_text(render_markdown(report))
+    (out_dir / "verify-report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (out_dir / "verify-report.md").write_text(render_markdown(report))
     return report
+
+
+def _fmt_pool(label: str, pool: dict[str, Any]) -> str:
+    flag = " ⚠ suspicious p50<5ms" if pool.get("suspicious_p50_lt_5ms") else ""
+    return (
+        f"- {label}: n={pool['n']} p50={pool['p50']} ms p95={pool['p95']} ms{flag}"
+    )
 
 
 def render_markdown(report: dict) -> str:
     lat = report["latency_ms"]
     gates = report["gates"]
     lines = [
-        f"# BUA Dive verification report",
+        "# BUA Dive verification report",
         "",
         f"- Generated: `{report['generated_at']}`",
         f"- Mode: `{report['mode']}`",
-        f"- Manifest: `{report['manifest_name']}` v{report['manifest_version']}",
+        f"- Manifest: `{report['manifest_name']}` v{report['manifest_version']} "
+        f"({report['totals'].get('manifest_commands')} cmds × "
+        f"{report['totals'].get('repeats_per_item')} repeats)",
         f"- Pass rate: **{report['totals']['pass_rate']*100:.1f}%** "
         f"({report['totals']['passed']}/{report['totals']['items']})",
-        f"- Latency speech-final→first-action: n={lat['n']} "
-        f"p50={lat['p50']} ms  p95={lat['p95']} ms",
         "",
-        "## Gates",
+        "## Latency",
+        "",
+        "### (a) speech-final → action-complete (`final` duration)",
+        _fmt_pool("all", lat["action_complete"]["all"]),
+        _fmt_pool("fast-path", lat["action_complete"]["fast_path"]),
+        _fmt_pool("model-path", lat["action_complete"]["model_path"]),
+        "",
+        "### (b) harness wall clock submit → observable effect (~10 ms poll)",
+        _fmt_pool("all", lat["observable"]["all"]),
+        _fmt_pool("fast-path", lat["observable"]["fast_path"]),
+        _fmt_pool("model-path", lat["observable"]["model_path"]),
+        "",
+        "### Legacy first-action (often ~0 on local fast-path)",
+        _fmt_pool("first-action", lat["first_action"]),
         "",
     ]
+    if lat.get("suspicious_p50_lt_5ms"):
+        lines += [
+            "### Suspicious metrics (p50 < 5 ms)",
+            "",
+            *(f"- `{name}`" for name in lat["suspicious_p50_lt_5ms"]),
+            "",
+        ]
+    lines += ["## Gates", ""]
     for k, v in gates.items():
         lines.append(f"- `{k}`: **{v}**")
     lines += ["", "## Failure clusters (top root causes)", ""]
@@ -673,7 +840,6 @@ def run_parse_only(manifest: dict, log_path: Path, out_dir: Path) -> dict:
         by_transcript[b.transcript.lower()].append(b)
 
     results: list[ItemResult] = []
-    latencies: list[int] = []
     repeats = int(manifest.get("repeats_per_item", 3))
     for cmd in manifest["commands"]:
         key = cmd["say"].strip().lower()
@@ -697,9 +863,10 @@ def run_parse_only(manifest: dict, log_path: Path, out_dir: Path) -> dict:
                     failures.append(
                         f"duplicate_destructive: {destructive_actions(block)}"
                     )
-            lat = first_action_latency_ms(block) if block else None
-            if lat is not None and cmd["category"] not in {"noise", "correction"}:
-                latencies.append(lat)
+            include = cmd["category"] not in {"noise", "correction"}
+            lat = first_action_latency_ms(block) if block and include else None
+            complete_ms = action_complete_ms(block) if block and include else None
+            path = path_kind(block) if block else "none"
             passed = not failures
             cl = None if passed else cluster_failure(failures, cmd["category"])
             results.append(
@@ -712,9 +879,12 @@ def run_parse_only(manifest: dict, log_path: Path, out_dir: Path) -> dict:
                     latency_ms=lat,
                     failures=failures,
                     cluster=cl,
+                    path=path,
+                    latency_action_complete_ms=complete_ms,
+                    latency_observable_ms=None,  # offline: no wall-clock poll
                 )
             )
-    return summarize(manifest, results, latencies, out_dir, mode="parse-only")
+    return summarize(manifest, results, out_dir, mode="parse-only")
 
 
 def doctor(buadive: str, log_path: Path) -> int:
@@ -784,11 +954,18 @@ def main() -> int:
             )
             return 2
         report = run_manifest_live(manifest, buadive, log_path, args.out)
-    print(f"pass_rate={report['totals']['pass_rate']} "
-          f"p50={report['latency_ms']['p50']} "
-          f"clusters={report.get('cluster_counts')}")
+    lat = report["latency_ms"]
+    print(
+        f"pass_rate={report['totals']['pass_rate']} "
+        f"action_complete_p50={lat['action_complete']['all']['p50']} "
+        f"observable_model_p50={lat['observable']['model_path']['p50']} "
+        f"suspicious={lat.get('suspicious_p50_lt_5ms')} "
+        f"clusters={report.get('cluster_counts')}"
+    )
     print(f"wrote {args.out / 'verify-report.json'} and {args.out / 'verify-report.md'}")
     # Exit 0 only if gates pass (for CI / loop).
+    # Suspicious p50<5ms is flagged in the report but does not fail the exit gate —
+    # fast-path action_complete can legitimately be sub-5ms; gate uses model-path (b).
     g = report["gates"]
     ok = (
         g.get("pass_rate_ok")

@@ -1317,8 +1317,14 @@ impl AgentHarness {
                 break 'planning;
             }
             if accessibility_blocked {
+                // Keep reading the flag so AX-failure assignments are not dead writes.
                 final_success = false;
-                final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                final_summary = if crate::utterance_gate::accessibility_permission_missing() {
+                    crate::utterance_gate::ACCESSIBILITY_HELP.into()
+                } else {
+                    "Blocked opening System Settings during an Accessibility recovery loop."
+                        .into()
+                };
                 break 'planning;
             }
             let dom_len = dom_steers.len();
@@ -1820,14 +1826,24 @@ impl AgentHarness {
                         round = round.saturating_sub(1);
                         continue 'planning;
                     }
-                    if accessibility_blocked
-                        || crate::utterance_gate::is_accessibility_settings_loop(tool, &args)
-                    {
+                    if crate::utterance_gate::should_block_accessibility_settings_loop(
+                        accessibility_blocked,
+                        tool,
+                        &args,
+                        &input.text,
+                    ) {
                         if let Some(log) = cmd_log.as_mut() {
                             log.discarded("blocked Accessibility Settings loop");
                         }
                         final_success = false;
-                        final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                        // Only claim permission is off when AXIsProcessTrusted says so.
+                        final_summary = if crate::utterance_gate::accessibility_permission_missing()
+                        {
+                            crate::utterance_gate::ACCESSIBILITY_HELP.into()
+                        } else {
+                            "Blocked opening System Settings during an Accessibility recovery loop."
+                                .into()
+                        };
                         break 'planning;
                     }
                     if crate::utterance_gate::requires_quit_or_window_close_confirm(tool, &args)
@@ -2332,13 +2348,15 @@ impl AgentHarness {
                             if let Some(log) = cmd_log.as_mut() {
                                 log.result_err(&err);
                             }
-                            if crate::utterance_gate::looks_like_accessibility_error(&err) {
+                            if crate::utterance_gate::looks_like_accessibility_error(&err)
+                                && crate::utterance_gate::accessibility_permission_missing()
+                            {
+                                accessibility_blocked = true;
                                 if let Some(log) = cmd_log.as_mut() {
                                     log.discarded("Accessibility permission missing — stopping");
                                 }
-                                final_success = false;
-                                final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
-                                break 'planning;
+                                // Next planning iter reads `accessibility_blocked` and exits with help.
+                                continue 'planning;
                             }
                             last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
@@ -3671,15 +3689,16 @@ impl AgentHarness {
                         ) {
                             continue;
                         }
-                        if accessibility_blocked
-                            || crate::utterance_gate::is_accessibility_settings_loop(
-                                &s_act.step.tool,
-                                &stream_args,
-                            )
-                        {
-                            accessibility_blocked = true;
+                        if crate::utterance_gate::should_block_accessibility_settings_loop(
+                            accessibility_blocked,
+                            &s_act.step.tool,
+                            &stream_args,
+                            &input.text,
+                        ) {
                             if let Some(log) = cmd_log.as_mut() {
-                                log.discarded("blocked streamed action — Accessibility missing/Settings loop");
+                                log.discarded(
+                                    "blocked streamed action — Accessibility missing/Settings loop",
+                                );
                             }
                             continue;
                         }
@@ -4782,17 +4801,22 @@ impl AgentHarness {
                     // physical cursor immediately so the user keeps full independent cursor control!
                     for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         sanitize_hotkey_args_for_goal(&input.text, &planned.tool, &mut planned.args);
-                        if accessibility_blocked
-                            || crate::utterance_gate::is_accessibility_settings_loop(
-                                &planned.tool,
-                                &planned.args,
-                            )
-                        {
-                            accessibility_blocked = true;
+                        if crate::utterance_gate::should_block_accessibility_settings_loop(
+                            accessibility_blocked,
+                            &planned.tool,
+                            &planned.args,
+                            &input.text,
+                        ) {
                             if let Some(log) = cmd_log.as_mut() {
                                 log.discarded("blocked planned Accessibility Settings loop");
                             }
-                            final_summary = crate::utterance_gate::ACCESSIBILITY_HELP.into();
+                            final_summary = if crate::utterance_gate::accessibility_permission_missing()
+                            {
+                                crate::utterance_gate::ACCESSIBILITY_HELP.into()
+                            } else {
+                                "Blocked opening System Settings during an Accessibility recovery loop."
+                                    .into()
+                            };
                             aborted = true;
                             break;
                         }

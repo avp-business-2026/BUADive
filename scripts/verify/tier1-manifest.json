@@ -6,18 +6,25 @@
   "targets": {
     "pass_rate": 0.97,
     "p50_first_action_ms": 1000,
+    "p50_observable_model_ms": 1000,
     "zero_duplicate_destructive": true,
     "zero_stale_plan_actions": true,
     "zero_correction_destructive": true,
     "zero_noise_actions": true
   },
   "timing": {
-    "clock": "commands.log timing lines (Instant::now from CommandLogEntry::begin at speech-final)",
-    "metric": "speech-final \u2192 first-action (ms)",
+    "clock": "commands.log Instant at speech-final + harness wall clock at submit",
+    "metrics": {
+      "action_complete": "speech-final \u2192 action-complete (final duration)",
+      "observable": "submit \u2192 frontmost/window effect (~10 ms poll)",
+      "first_action": "legacy speech-final \u2192 first-action"
+    },
+    "gate": "p50 < 1s on model-path observable (fallback action_complete)",
+    "suspicious": "flag any pool with p50 < 5 ms",
     "warmup_items": 3,
     "exclude": [
       "setup/restore says",
-      "noise items with no first-action",
+      "noise/correction items",
       "failed runs with no action"
     ],
     "n_min": 360
@@ -140,6 +147,54 @@
         {
           "type": "frontmost_process",
           "contains": "System Settings"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app"]
+        },
+        {
+          "type": "final_success"
+        },
+        {
+          "type": "no_discarded_contains",
+          "contains": "Accessibility"
+        },
+        {
+          "type": "log_not_contains",
+          "contains": "Accessibility permission is off"
+        }
+      ],
+      "restore": [
+        {
+          "say": "Close System Settings",
+          "settle_ms": 2000
+        }
+      ]
+    },
+    {
+      "id": "open-system-preferences-alias",
+      "say": "Open System Preferences",
+      "category": "open_app",
+      "settle_ms": 3000,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "System Settings"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app"]
+        },
+        {
+          "type": "final_success"
+        },
+        {
+          "type": "no_discarded_contains",
+          "contains": "Accessibility"
+        },
+        {
+          "type": "log_not_contains",
+          "contains": "Accessibility permission is off"
         }
       ],
       "restore": [

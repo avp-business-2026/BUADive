@@ -457,6 +457,11 @@ pub fn launch_with_catalog_state(
             Some(("open_app", json!({"app":"Music"})))
         }
         "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
+        // Explicit System Settings — never blocked by the AX recovery-loop guard for user goals.
+        "system settings" | "system preferences" | "mac settings" | "macos settings" => Some((
+            "open_app",
+            json!({"app": if cfg!(target_os = "macos") { "System Settings" } else { "settings" }}),
+        )),
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
         | "terminal" | "powershell" | "chrome" | "google chrome" | "googlechrome" | "safari"
@@ -466,6 +471,7 @@ pub fn launch_with_catalog_state(
                 "chrome" | "google chrome" | "googlechrome" => "Google Chrome",
                 "safari" => "Safari",
                 "firefox" | "mozilla firefox" => "Firefox",
+                "settings" if cfg!(target_os = "macos") => "System Settings",
                 other => other,
             };
             Some(("open_app", json!({"app": app_key})))
@@ -1510,6 +1516,36 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_system_settings_is_local_open_app() {
+        let launch = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open System Settings", 3),
+            None,
+        )
+        .expect("Open System Settings must be a local fast-path");
+        assert_eq!(launch.tool, "open_app");
+        #[cfg(target_os = "macos")]
+        assert_eq!(launch.args["app"], "System Settings");
+        assert!(!crate::utterance_gate::should_block_accessibility_settings_loop(
+            false,
+            launch.tool,
+            &launch.args,
+            "Open System Settings",
+        ));
+        let prefs = early_launch(
+            &buadive_core::SteerEvent::voice_final("Open System Preferences", 3),
+            None,
+        )
+        .expect("Open System Preferences must be a local fast-path");
+        assert_eq!(prefs.tool, "open_app");
+        assert!(!crate::utterance_gate::should_block_accessibility_settings_loop(
+            true,
+            prefs.tool,
+            &prefs.args,
+            "Open System Preferences",
+        ));
+    }
 
     #[test]
     fn quit_calculator_is_local_quit_app_not_open_or_window_close() {

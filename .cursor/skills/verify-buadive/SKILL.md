@@ -68,7 +68,9 @@ pass checks). Loop: `scripts/verify-loop.md`.
 Proof standards:
 
 - Exercise `control say` → utterance gate → harness (not internal test hooks alone).
-- Latency = `timing: speech-final` → `timing: first-action` in the same log block.
+- Latency (a) action_complete = commands.log `final` duration; (b) observable =
+  harness submit → frontmost/window (~10 ms poll). Gate p50 on model-path (b).
+  Flag any pool with p50 &lt; 5 ms as suspicious (legacy first-action often ~0).
 - Pass checks: frontmost process, tool presence/absence, no duplicate destructive,
   noise/correction produce no destructive tools.
 - Warmup: first 3 items excluded from p50/p95.
