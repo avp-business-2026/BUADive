@@ -184,14 +184,27 @@ impl CommandLogEntry {
     }
 
     pub fn finish(mut self, success: bool, summary: &str) {
-        self.write_end(success, summary);
+        self.write_end(if success { "success" } else { "failure" }, summary);
         self.closed = true;
         append_block(&format!("{}\n", self.lines.join("\n")));
     }
 
-    fn write_end(&mut self, success: bool, summary: &str) {
+    /// Idle-gate ignore: noise / correction / non-imperative with no desktop actions.
+    /// Writes `final: ignored (<kind>) (N ms) — …` so the verify harness can assert a block.
+    pub fn finish_ignored(mut self, kind: &str, summary: &str) {
+        let kind = kind.trim();
+        self.discarded(&format!("ignored ({kind}) — no actions"));
         let ms = self.started.elapsed().as_millis();
-        let status = if success { "success" } else { "failure" };
+        self.lines.push(format!(
+            "final: ignored ({kind}) ({ms} ms) — {}",
+            redact(summary.trim())
+        ));
+        self.closed = true;
+        append_block(&format!("{}\n", self.lines.join("\n")));
+    }
+
+    fn write_end(&mut self, status: &str, summary: &str) {
+        let ms = self.started.elapsed().as_millis();
         self.lines.push(format!(
             "final: {status} ({ms} ms) — {}",
             redact(summary.trim())
@@ -204,9 +217,15 @@ impl Drop for CommandLogEntry {
         if self.closed {
             return;
         }
-        self.write_end(false, "run ended without explicit finish");
+        self.write_end("failure", "run ended without explicit finish");
         append_block(&format!("{}\n", self.lines.join("\n")));
     }
+}
+
+/// Write a one-shot ignored block for finals that never start a run (noise / correction /
+/// non-imperative). Used by the idle event loop so `commands.log` always records a verdict.
+pub fn log_ignored_utterance(transcript: &str, kind: &str, summary: &str) {
+    CommandLogEntry::begin(transcript, "local", "ignored", kind).finish_ignored(kind, summary);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,7 +292,7 @@ mod tests {
             ActionSource::LocalFastPath,
         );
         entry.result_ok("Chrome focused");
-        entry.write_end(true, "Done");
+        entry.write_end("success", "Done");
         entry.closed = true;
         append_block_to(&path, &format!("{}\n", entry.lines.join("\n"))).unwrap();
 

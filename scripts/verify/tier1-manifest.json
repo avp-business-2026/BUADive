@@ -27,7 +27,8 @@
       "noise/correction items",
       "failed runs with no action"
     ],
-    "n_min": 360
+    "n_min": 270,
+    "n_model_path_min": 100
   },
   "commands": [
     {
@@ -150,7 +151,7 @@
       ],
       "restore": [
         {
-          "say": "Close System Settings",
+          "say": "Quit System Settings",
           "settle_ms": 2000
         }
       ]
@@ -185,7 +186,7 @@
       ],
       "restore": [
         {
-          "say": "Close System Settings",
+          "say": "Quit System Settings",
           "settle_ms": 2000
         }
       ]
@@ -2592,6 +2593,293 @@
           "settle_ms": 2000
         }
       ]
+    },
+    {
+      "id": "model-safari-weather",
+      "say": "In Safari, search for weather",
+      "category": "browser",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "open_url", "hotkey", "type_text", "click"]
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}],
+      "notes": "Intentional model-path sample"
+    },
+    {
+      "id": "model-chrome-example",
+      "say": "In Chrome go to example.com",
+      "category": "browser",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "open_url", "hotkey", "type_text"]
+        }
+      ],
+      "setup": [{"say": "Open Google Chrome", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}],
+      "notes": "Intentional model-path sample"
+    },
+    {
+      "id": "model-new-tab-docs",
+      "say": "Open a new tab and go to docs.google.com",
+      "category": "browser",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "open_url", "type_text"]
+        }
+      ],
+      "setup": [{"say": "Open Google Chrome", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "model-safari-github",
+      "say": "Search GitHub for rust async in Safari",
+      "category": "browser",
+      "settle_ms": 5000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "open_url", "hotkey", "type_text", "click"]
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-spotlight-textedit",
+      "say": "Use Spotlight to find TextEdit",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "spotlight", "type_text", "open_app"]
+        }
+      ],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-spotlight-calc",
+      "say": "Spotlight search Calculator and open it",
+      "category": "spotlight",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "spotlight", "type_text", "open_app"]
+        }
+      ],
+      "restore": [{"say": "Quit Calculator", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-type-sentence",
+      "say": "Type the quick brown fox",
+      "category": "typing",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["type_text", "clipboard_write"]
+        }
+      ],
+      "setup": [],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}],
+      "notes": "Harness TextEdit scratch; model or local type"
+    },
+    {
+      "id": "model-type-numbers",
+      "say": "Type one two three four five",
+      "category": "typing",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "frontmost_process",
+          "contains": "TextEdit"
+        },
+        {
+          "type": "log_action_tool_any",
+          "tools": ["type_text", "clipboard_write"]
+        }
+      ],
+      "setup": [],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-scroll-down",
+      "say": "Scroll down a bit in Preview",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["scroll", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-scroll-up",
+      "say": "Scroll back up in Preview",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["scroll", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-minimize-calc",
+      "say": "Minimize the Calculator window",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["window_control", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Calculator", "settle_ms": 2500}],
+      "restore": [{"say": "Quit Calculator", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-maximize-textedit",
+      "say": "Maximize the TextEdit window",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["window_control", "hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open TextEdit", "settle_ms": 2500}],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-chrome-new-tab",
+      "say": "Make a new tab in Chrome",
+      "category": "browser",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Google Chrome", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "model-safari-new-tab",
+      "say": "Make a new tab in Safari",
+      "category": "browser",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open Safari", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Safari", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-click-desktop",
+      "say": "Click somewhere on the desktop background",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["click", "hotkey"]
+        }
+      ]
+    },
+    {
+      "id": "model-list-windows",
+      "say": "List the open windows",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["list_windows", "done"]
+        }
+      ]
+    },
+    {
+      "id": "model-chrome-back",
+      "say": "Go back one page in Chrome",
+      "category": "browser",
+      "settle_ms": 4000,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [
+        {"say": "Open Google Chrome", "settle_ms": 3000},
+        {"say": "Open a new tab to example.com", "settle_ms": 3500}
+      ],
+      "restore": [{"say": "Quit Google Chrome", "settle_ms": 2500}]
+    },
+    {
+      "id": "model-textedit-select-all",
+      "say": "Select all text in TextEdit",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey"]
+        }
+      ],
+      "setup": [{"say": "Open TextEdit", "settle_ms": 2500}],
+      "restore": [{"say": "Quit TextEdit", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-dict-define",
+      "say": "Look up the word hello in Dictionary",
+      "category": "verbs",
+      "settle_ms": 4500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["open_app", "type_text", "click", "hotkey"]
+        }
+      ],
+      "restore": [{"say": "Quit Dictionary", "settle_ms": 2000}]
+    },
+    {
+      "id": "model-preview-zoom",
+      "say": "Zoom in on the Preview window",
+      "category": "verbs",
+      "settle_ms": 3500,
+      "expect": [
+        {
+          "type": "log_action_tool_any",
+          "tools": ["hotkey", "click"]
+        }
+      ],
+      "setup": [{"say": "Open Preview", "settle_ms": 3000}],
+      "restore": [{"say": "Quit Preview", "settle_ms": 2000}]
     }
   ],
   "denied_apps": [

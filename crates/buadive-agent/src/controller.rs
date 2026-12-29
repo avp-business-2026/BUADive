@@ -697,7 +697,8 @@ fn strip_conversational_prefix(mut s: &str) -> &str {
         let before = s;
         for p in [
             "uh, ", "uh ", "um, ", "um ", "okay, ", "okay ", "ok, ", "ok ", "please ",
-            "can you ", "could you ", "just ", "now ",
+            "can you ", "could you ", "i want to ", "i wanna ", "i would like to ", "i'd like to ",
+            "just ", "now ",
         ] {
             if let Some(rest) = s.strip_prefix(p) {
                 s = rest.trim_start();

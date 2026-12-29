@@ -75,6 +75,10 @@ fn command(goal: &str) -> String {
             "can you",
             "could you",
             "would you",
+            "i want to",
+            "i wanna",
+            "i would like to",
+            "i'd like to",
             "please",
             "just",
         ] {
@@ -141,7 +145,8 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "google drive" | "drive" => Some("https://drive.google.com/"),
         "google calendar" | "calendar" => Some("https://calendar.google.com/"),
         "google maps" | "maps" => Some("https://maps.google.com/"),
-        "chess" | "chess.com" | "chess dot com" => Some("https://www.chess.com/"),
+        // Bare "chess" is the installed Chess.app on macOS — only explicit site names are URLs.
+        "chess.com" | "chess dot com" => Some("https://www.chess.com/"),
         "tic tac toe" | "tic-tac-toe" | "tictactoe" => {
             Some("https://www.google.com/search?q=tic+tac+toe")
         }
@@ -170,6 +175,12 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "safari" => Some("Safari"),
         "firefox" | "mozilla firefox" => Some("Firefox"),
         "music" | "apple music" => Some("Music"),
+        "preview" => Some("Preview"),
+        "textedit" | "text edit" => Some("TextEdit"),
+        "clock" => Some("Clock"),
+        "chess" => Some("Chess"),
+        "dictionary" => Some("Dictionary"),
+        "stickies" => Some("Stickies"),
         _ => None,
     }
 }
@@ -198,12 +209,16 @@ fn switch_target_action(
         "return to ",
         "switch back to ",
         "switch to ",
+        "focus on ",
+        "focus ",
+        "bring up ",
         "bring back ",
         "take me back to ",
         "jump back to ",
         "hop back to ",
         "go back on ",
         "back on ",
+        "activate ",
     ]
     .iter()
     .find_map(|prefix| cmd.strip_prefix(prefix))?
@@ -287,9 +302,8 @@ fn switch_target_action(
         return None;
     }
 
-    let site_url = known_site_url(target);
     let desktop_app = known_desktop_app(target);
-    let catalog_app = if site_url.is_none() && desktop_app.is_none() && target.len() >= 4 {
+    let catalog_app = if desktop_app.is_none() && target.len() >= 4 {
         apps.and_then(|c| c.search(Some(target), 1).into_iter().next())
             .filter(|best| {
                 let b = best.name.to_ascii_lowercase();
@@ -298,6 +312,12 @@ fn switch_target_action(
                         .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'))
             })
             .map(|best| best.name)
+    } else {
+        None
+    };
+    // Installed apps win over website aliases (Focus Chess → Chess.app, not chess.com).
+    let site_url = if desktop_app.is_none() && catalog_app.is_none() {
+        known_site_url(target)
     } else {
         None
     };
@@ -310,13 +330,13 @@ fn switch_target_action(
 
     let mut payload = serde_json::Map::new();
     payload.insert("target".into(), json!(target));
-    if let Some(url) = site_url {
-        payload.insert("fallback_url".into(), json!(url));
-    }
     if let Some(app) = desktop_app {
         payload.insert("fallback_app".into(), json!(app));
     } else if let Some(app) = catalog_app {
         payload.insert("fallback_app".into(), json!(app));
+    }
+    if let Some(url) = site_url {
+        payload.insert("fallback_url".into(), json!(url));
     }
     Some(("switch_tab", Value::Object(payload)))
 }
@@ -400,6 +420,50 @@ pub fn launch_with_catalog_state(
     .iter()
     .find_map(|sfx| name.strip_suffix(sfx).map(|s| (s.trim(), sfx.contains("browser"))))
     .unwrap_or((name, false));
+    // "Open the Clock app" / "Open Chess application" → strip trailing app noun.
+    let mut name = name;
+    for sfx in [" application", " app"] {
+        if let Some(stripped) = name.strip_suffix(sfx) {
+            name = stripped.trim();
+        }
+    }
+    // Installed desktop / catalog apps win over website aliases (Chess.app > chess.com).
+    if !explicit_browser {
+        if let Some(app) = known_desktop_app(name) {
+            let app_key = match app {
+                "calculator" | "calc" => {
+                    if cfg!(target_os = "macos") {
+                        "Calculator"
+                    } else {
+                        "calculator"
+                    }
+                }
+                "notepad" if cfg!(target_os = "macos") => "TextEdit",
+                "settings" if cfg!(target_os = "macos") => "System Settings",
+                other => other,
+            };
+            return Some(("open_app", json!({"app": app_key})));
+        }
+        if name.len() >= 4
+            && !is_self_app_alias(name)
+            && !name.contains('.')
+            && !name.starts_with("my ")
+            && !name.starts_with("the ")
+        {
+            if let Some(catalog) = apps {
+                if let Some(best) = catalog.search(Some(name), 1).into_iter().next() {
+                    let best_low = best.name.to_ascii_lowercase();
+                    let clean_prefix = best_low == name
+                        || best_low
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('-'));
+                    if clean_prefix {
+                        return Some(("open_app", json!({"app": best.name})));
+                    }
+                }
+            }
+        }
+    }
     match name {
         "youtube" | "you tube" => Some(("open_url", json!({"url":"https://www.youtube.com/"}))),
         "google docs" | "docs" | "google doc" | "a google doc" | "new doc" | "new google doc"
@@ -446,7 +510,7 @@ pub fn launch_with_catalog_state(
             Some(("window_control", json!({"action":"focus","title":"browser"})))
         }
         "dia" | "dia browser" => Some(("open_app", json!({"app":"Dia"}))),
-        "chess" | "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
+        "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
         "tic tac toe" | "tic-tac-toe" | "tictactoe" => {
             Some(("open_url", json!({"url":"https://www.google.com/search?q=tic+tac+toe"})))
         }
@@ -1760,6 +1824,41 @@ mod tests {
         let folder = launch("open music folder").expect("music folder");
         assert_eq!(folder.0, "open_path");
         assert_eq!(folder.1["path"], "Music");
+    }
+
+    #[test]
+    fn polite_and_the_app_open_fast_path() {
+        for phrase in [
+            "I want to open Preview",
+            "Can you open Preview?",
+            "Open the Clock app",
+            "Open the Music app",
+            "Open Chess",
+            "Can you open Chess?",
+        ] {
+            let launch = super::launch(phrase).unwrap_or_else(|| panic!("{phrase}"));
+            assert_eq!(launch.0, "open_app", "{phrase}");
+        }
+        let chess = super::launch("Open Chess").unwrap();
+        assert_eq!(chess.1["app"], "Chess");
+        let site = super::launch("go to chess.com").unwrap();
+        assert_eq!(site.0, "open_url");
+        assert!(site.1["url"].as_str().unwrap().contains("chess.com"));
+    }
+
+    #[test]
+    fn focus_app_is_local_activate() {
+        let focus = super::launch_with_catalog_state("Focus Calculator", true, None)
+            .expect("Focus Calculator");
+        assert_eq!(focus.0, "switch_tab");
+        assert_eq!(focus.1["target"], "calculator");
+        assert!(
+            focus.1.get("fallback_app").is_some(),
+            "Focus Calculator should activate Calculator locally"
+        );
+        let sw = super::launch_with_catalog_state("Switch to TextEdit", true, None)
+            .expect("Switch to TextEdit");
+        assert_eq!(sw.0, "switch_tab");
     }
 
     #[test]

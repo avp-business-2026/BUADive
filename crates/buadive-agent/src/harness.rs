@@ -644,6 +644,9 @@ impl AgentHarness {
         let mut last_tool_sig = String::new();
         let mut repeat_count = 0usize;
         let mut recovery_note = String::new();
+        // After blocking one unsolicited System Settings / Privacy open, replan once with a
+        // "Accessibility is granted" note — never open Settings as a recovery loop.
+        let mut settings_replan_done = false;
         let mut needs_visual_verify = false;
         let mut verify_passes = 0usize;
         // Cap visual verify turns — each pass is a full model round-trip (~1–3s).
@@ -1303,17 +1306,30 @@ impl AgentHarness {
             }
             if crate::utterance_gate::is_noise_utterance(&input.text) && input.is_final {
                 final_success = true;
-                final_summary = "Ignored filler / non-English noise.".into();
-                if let Some(log) = cmd_log.as_mut() {
-                    log.discarded("noise utterance — no actions");
+                final_summary = "ignored (noise)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("noise", "ignored (noise)");
+                }
+                break 'planning;
+            }
+            if crate::utterance_gate::is_correction_prefix(&input.text)
+                && !crate::utterance_gate::correction_has_replacement_goal(&input.text)
+                && input.is_final
+                && last_action_report.is_empty()
+            {
+                // Standalone protest with no in-flight work — log ignored (correction).
+                final_success = true;
+                final_summary = "ignored (correction)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("correction", "ignored (correction)");
                 }
                 break 'planning;
             }
             if crate::utterance_gate::is_non_imperative_fragment(&input.text) && input.is_final {
                 final_success = true;
-                final_summary = "Ignored non-imperative fragment.".into();
-                if let Some(log) = cmd_log.as_mut() {
-                    log.discarded("non-imperative fragment — no actions");
+                final_summary = "ignored (non-imperative)".into();
+                if let Some(log) = cmd_log.take() {
+                    log.finish_ignored("non-imperative", "ignored (non-imperative)");
                 }
                 break 'planning;
             }
@@ -1833,22 +1849,27 @@ impl AgentHarness {
                         round = round.saturating_sub(1);
                         continue 'planning;
                     }
-                    if crate::utterance_gate::should_block_accessibility_settings_loop(
-                        accessibility_blocked,
+                    if crate::utterance_gate::should_block_unsolicited_system_settings(
                         tool,
                         &args,
                         &input.text,
                     ) {
                         if let Some(log) = cmd_log.as_mut() {
-                            log.discarded("blocked Accessibility Settings loop");
+                            log.discarded("blocked unsolicited System Settings / Privacy open");
+                        }
+                        if !settings_replan_done {
+                            recovery_note =
+                                crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                            settings_replan_done = true;
+                            round = round.saturating_sub(1);
+                            continue 'planning;
                         }
                         final_success = false;
-                        // Only claim permission is off when AXIsProcessTrusted says so.
                         final_summary = if crate::utterance_gate::accessibility_permission_missing()
                         {
                             crate::utterance_gate::ACCESSIBILITY_HELP.into()
                         } else {
-                            "Blocked opening System Settings during an Accessibility recovery loop."
+                            "Blocked opening System Settings — Accessibility is granted; continue the original goal."
                                 .into()
                         };
                         break 'planning;
@@ -2353,15 +2374,25 @@ impl AgentHarness {
                             if let Some(log) = cmd_log.as_mut() {
                                 log.result_err(&err);
                             }
-                            if crate::utterance_gate::looks_like_accessibility_error(&err)
-                                && crate::utterance_gate::accessibility_permission_missing()
-                            {
-                                accessibility_blocked = true;
-                                if let Some(log) = cmd_log.as_mut() {
-                                    log.discarded("Accessibility permission missing — stopping");
+                            if crate::utterance_gate::looks_like_accessibility_error(&err) {
+                                if crate::utterance_gate::accessibility_permission_missing() {
+                                    accessibility_blocked = true;
+                                    if let Some(log) = cmd_log.as_mut() {
+                                        log.discarded("Accessibility permission missing — stopping");
+                                    }
+                                    // Next planning iter reads `accessibility_blocked` and exits with help.
+                                    continue 'planning;
                                 }
-                                // Next planning iter reads `accessibility_blocked` and exits with help.
-                                continue 'planning;
+                                // AX is trusted — never tell the model to open Privacy Settings.
+                                if !settings_replan_done {
+                                    recovery_note =
+                                        crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE
+                                            .into();
+                                    settings_replan_done = true;
+                                }
+                                last_action_report = format!(
+                                    "Tool error (Accessibility is granted; do not open System Settings): {err}"
+                                );
                             }
                             last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
@@ -3694,16 +3725,20 @@ impl AgentHarness {
                         ) {
                             continue;
                         }
-                        if crate::utterance_gate::should_block_accessibility_settings_loop(
-                            accessibility_blocked,
+                        if crate::utterance_gate::should_block_unsolicited_system_settings(
                             &s_act.step.tool,
                             &stream_args,
                             &input.text,
                         ) {
                             if let Some(log) = cmd_log.as_mut() {
                                 log.discarded(
-                                    "blocked streamed action — Accessibility missing/Settings loop",
+                                    "blocked streamed unsolicited System Settings / Privacy open",
                                 );
+                            }
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
                             }
                             continue;
                         }
@@ -4806,22 +4841,22 @@ impl AgentHarness {
                     // physical cursor immediately so the user keeps full independent cursor control!
                     for (idx, mut planned) in batch_steps.into_iter().enumerate() {
                         sanitize_hotkey_args_for_goal(&input.text, &planned.tool, &mut planned.args);
-                        if crate::utterance_gate::should_block_accessibility_settings_loop(
-                            accessibility_blocked,
+                        if crate::utterance_gate::should_block_unsolicited_system_settings(
                             &planned.tool,
                             &planned.args,
                             &input.text,
                         ) {
                             if let Some(log) = cmd_log.as_mut() {
-                                log.discarded("blocked planned Accessibility Settings loop");
+                                log.discarded(
+                                    "blocked planned unsolicited System Settings / Privacy open",
+                                );
                             }
-                            final_summary = if crate::utterance_gate::accessibility_permission_missing()
-                            {
-                                crate::utterance_gate::ACCESSIBILITY_HELP.into()
-                            } else {
-                                "Blocked opening System Settings during an Accessibility recovery loop."
-                                    .into()
-                            };
+                            if !settings_replan_done {
+                                recovery_note =
+                                    crate::utterance_gate::ACCESSIBILITY_GRANTED_REPLAN_NOTE.into();
+                                settings_replan_done = true;
+                            }
+                            // Skip this step and replan — do not abort the whole goal.
                             aborted = true;
                             break;
                         }

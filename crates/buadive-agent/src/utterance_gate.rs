@@ -29,7 +29,7 @@ pub fn is_non_imperative_fragment(text: &str) -> bool {
         return true;
     }
     let low = raw.to_ascii_lowercase();
-    // Strip polite wrappers so "Can you open music?" stays actionable.
+    // Strip polite wrappers so "Can you open music?" / "I want to open Preview" stay actionable.
     let stripped = [
         "can you ",
         "could you ",
@@ -39,6 +39,10 @@ pub fn is_non_imperative_fragment(text: &str) -> bool {
         "ok ",
         "okay ",
         "alright ",
+        "i want to ",
+        "i wanna ",
+        "i would like to ",
+        "i'd like to ",
     ]
     .iter()
     .fold(low.clone(), |acc, p| {
@@ -497,6 +501,16 @@ pub fn should_block_accessibility_settings_loop(
         && !goal_requests_open_system_settings(goal)
 }
 
+/// Hard-block model (or any) opens of System Settings / `x-apple.systempreferences…`
+/// unless the user goal explicitly asked for Settings/Preferences — **regardless of AX state**.
+/// Prevents hallucinated "fix Accessibility" flows when permission is already granted.
+pub fn should_block_unsolicited_system_settings(tool: &str, args: &Value, goal: &str) -> bool {
+    is_accessibility_settings_loop(tool, args) && !goal_requests_open_system_settings(goal)
+}
+
+/// Note injected once after blocking an unsolicited Settings/Privacy open.
+pub const ACCESSIBILITY_GRANTED_REPLAN_NOTE: &str = "Accessibility is granted. Do not open System Settings or x-apple.systempreferences Privacy panes. Continue the original user goal.";
+
 /// URLs / apps that reopen Accessibility Settings — only blocked after a real AX failure
 /// this run (see [`should_block_accessibility_settings_loop`]).
 pub fn is_accessibility_settings_loop(tool: &str, args: &Value) -> bool {
@@ -718,7 +732,7 @@ mod tests {
         let args = json!({"app": "System Settings"});
         assert!(goal_requests_open_system_settings("Open System Settings"));
         assert!(goal_requests_open_system_settings("Can you open System Settings?"));
-        // Without a prior AX failure this run, Settings open is never a loop.
+        // Without a prior AX failure this run, legacy loop gate does not fire.
         assert!(!should_block_accessibility_settings_loop(
             false,
             "open_app",
@@ -738,6 +752,32 @@ mod tests {
             "open_app",
             &args,
             "click Submit"
+        ));
+    }
+
+    #[test]
+    fn unsolicited_settings_blocked_even_when_ax_trusted() {
+        let args = json!({"app": "System Settings"});
+        let url = json!({"url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"});
+        assert!(should_block_unsolicited_system_settings(
+            "open_app",
+            &args,
+            "Focus Calculator"
+        ));
+        assert!(should_block_unsolicited_system_settings(
+            "open_url",
+            &url,
+            "Close Google Chrome"
+        ));
+        assert!(!should_block_unsolicited_system_settings(
+            "open_app",
+            &args,
+            "Open System Settings"
+        ));
+        assert!(!should_block_unsolicited_system_settings(
+            "open_app",
+            &json!({"app": "Calculator"}),
+            "Open Calculator"
         ));
     }
 }

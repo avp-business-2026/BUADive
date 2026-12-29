@@ -20,6 +20,7 @@ Timing method (benchmark-checklist):
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import re
@@ -150,6 +151,11 @@ def block_is_logged_noop(block: LogBlock | None) -> bool:
         return False
     if block.actions:
         return False
+    if block.final_status == "ignored":
+        return True
+    blob = block.raw.lower()
+    if "ignored (noise)" in blob or "ignored (correction)" in blob or "ignored (non-imperative)" in blob:
+        return True
     return bool(block.discarded) or block.final_status in {"success", "failure"}
 
 
@@ -208,6 +214,11 @@ ACTION_RE = re.compile(r"^\s*action\s+\[([^\]]+)\]:\s+(\S+)\s+(.*)$", re.M)
 DISCARD_RE = re.compile(r"^\s*cancelled/discarded:\s+(.+)$", re.M)
 TRANSCRIPT_RE = re.compile(r"^transcript:\s+(.+)$", re.M)
 FINAL_RE = re.compile(r"^final:\s+(\w+)\s+\((\d+)\s+ms\)", re.M)
+# `final: ignored (noise) (12 ms) — …`
+FINAL_IGNORED_RE = re.compile(
+    r"^final:\s+ignored\s+\(([^)]+)\)\s+\((\d+)\s+ms\)",
+    re.M,
+)
 PAUSE_ABORT_RE = re.compile(r"paused: physical input >30s", re.I)
 
 
@@ -239,7 +250,11 @@ def parse_commands_log(text: str) -> list[LogBlock]:
             b._action_details.append(act)  # type: ignore[attr-defined]
         for m in DISCARD_RE.finditer(body):
             b.discarded.append(m.group(1).strip())
-        if m := FINAL_RE.search(body):
+        if m := FINAL_IGNORED_RE.search(body):
+            b.final_status = "ignored"
+            b.final_ms = int(m.group(2))
+            b.discarded.append(f"ignored ({m.group(1)})")
+        elif m := FINAL_RE.search(body):
             b.final_status = m.group(1)
             b.final_ms = int(m.group(2))
         blocks.append(b)
@@ -380,16 +395,28 @@ def check_expect(expect: dict[str, Any], block: LogBlock | None) -> tuple[bool, 
         ok = len(block.actions) == 0
         return ok, f"actions={tools_in(block)}"
     if kind == "ignored_or_noise":
+        blob = block.raw.lower()
         ok = (
-            len(block.actions) == 0
-            or any(
-                "noise" in d.lower() or "non-imperative" in d.lower() or "filler" in d.lower()
-                for d in block.discarded
+            (
+                len(block.actions) == 0
+                and (
+                    block.final_status == "ignored"
+                    or any(
+                        "noise" in d.lower()
+                        or "non-imperative" in d.lower()
+                        or "filler" in d.lower()
+                        or "ignored" in d.lower()
+                        for d in block.discarded
+                    )
+                    or "ignored filler" in blob
+                    or "ignored non-imperative" in blob
+                    or "ignored (noise)" in blob
+                    or "ignored (correction)" in blob
+                    or "ignored (non-imperative)" in blob
+                )
             )
-            or "Ignored filler" in block.raw
-            or "Ignored non-imperative" in block.raw
         )
-        return ok, f"discarded={block.discarded} actions={tools_in(block)}"
+        return ok, f"discarded={block.discarded} actions={tools_in(block)} final={block.final_status!r}"
     if kind == "no_destructive_action":
         d = destructive_actions(block)
         return len(d) == 0, f"destructive={d}"
@@ -613,6 +640,53 @@ def _latency_pool_stats(xs: list[int]) -> dict[str, Any]:
     }
 
 
+def _osascript(script: str) -> str:
+    if sys.platform != "darwin":
+        return ""
+    try:
+        return subprocess.check_output(["osascript", "-e", script], text=True).strip()
+    except Exception:
+        return ""
+
+
+def mute_alert_volume() -> tuple[int | None, int | None]:
+    """Save output/alert volume and set alert volume to 0 for the suite (macOS beeps)."""
+    if sys.platform != "darwin":
+        return None, None
+    out = _osascript("output volume of (get volume settings)")
+    alert = _osascript("alert volume of (get volume settings)")
+    try:
+        saved_out = int(out) if out != "" else None
+    except ValueError:
+        saved_out = None
+    try:
+        saved_alert = int(alert) if alert != "" else None
+    except ValueError:
+        saved_alert = None
+    _osascript("set volume alert volume 0")
+    return saved_out, saved_alert
+
+
+def restore_alert_volume(saved: tuple[int | None, int | None]) -> None:
+    if sys.platform != "darwin":
+        return
+    saved_out, saved_alert = saved
+    if saved_alert is not None:
+        _osascript(f"set volume alert volume {saved_alert}")
+    if saved_out is not None:
+        _osascript(f"set volume output volume {saved_out}")
+
+
+def quit_system_settings_if_front() -> None:
+    """Keep System Settings from poisoning later items after a Settings open or model hallucination."""
+    if sys.platform != "darwin":
+        return
+    front = frontmost_process().lower()
+    if "system settings" in front or "system preferences" in front:
+        _osascript('tell application "System Settings" to quit')
+        time.sleep(0.4)
+
+
 def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Path) -> dict:
     repeats = int(manifest.get("repeats_per_item", 3))
     warmup = int(manifest.get("timing", {}).get("warmup_items", 3))
@@ -620,6 +694,9 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
     item_index = 0
     policy_path = enable_verify_confirm_policy()
     out_dir.mkdir(parents=True, exist_ok=True)
+    volume_saved = mute_alert_volume()
+    # Restore alert volume even on Ctrl-C / SIGTERM / unexpected abort.
+    atexit.register(restore_alert_volume, volume_saved)
 
     try:
         for cmd in manifest["commands"]:
@@ -770,6 +847,18 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                         )
                     except Exception:
                         pass
+                # Always clear System Settings if it stole focus (poisoned later items in iter5).
+                quit_system_settings_if_front()
+                say_blob = " ".join(
+                    [cmd.get("say", "")]
+                    + [s.get("say", "") for s in (cmd.get("setup") or []) + (cmd.get("restore") or [])]
+                ).lower()
+                if "system settings" in say_blob or "system preferences" in say_blob:
+                    try:
+                        run_say_step(buadive, log_path, "Quit System Settings", 1500)
+                    except Exception:
+                        pass
+                    quit_system_settings_if_front()
                 control_stop(buadive)
                 control_resume(buadive)
 
@@ -800,6 +889,7 @@ def run_manifest_live(manifest: dict, buadive: str, log_path: Path, out_dir: Pat
                 )
                 summarize(manifest, results, out_dir, mode="live-partial")
     finally:
+        restore_alert_volume(volume_saved)
         clear_verify_confirm_policy(policy_path)
 
     return summarize(manifest, results, out_dir, mode="live")
@@ -884,6 +974,12 @@ def summarize(
         "n_latency_samples_ok": complete_all["n"] >= n_min
         or mode.endswith("partial")
         or mode == "parse-only",
+        "n_model_path_samples": complete_model["n"],
+        "n_model_path_samples_ok": complete_model["n"]
+        >= int(manifest.get("timing", {}).get("n_model_path_min", 0))
+        or mode.endswith("partial")
+        or mode == "parse-only"
+        or int(manifest.get("timing", {}).get("n_model_path_min", 0)) <= 0,
         "suspicious_metrics": suspicious,
         "suspicious_metrics_flagged": len(suspicious) > 0,
     }

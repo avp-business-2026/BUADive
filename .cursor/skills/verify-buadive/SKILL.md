@@ -35,7 +35,7 @@ Primary harness: inject voice-finals (no mic) through the same utterance gate as
 spoken finals:
 
 ```bash
-# Full Tier 1 (~408 samples)
+# Full Tier 1 (~162 items × 3)
 ./scripts/verify-mac.sh --out ~/Desktop/buadive-verify-$(date +%Y%m%d-%H%M%S)
 
 # Smoke

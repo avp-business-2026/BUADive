@@ -33,24 +33,24 @@ transcript: uh hmm
 goal/intent: uh hmm
 provider+model: xai / grok-4.20-non-reasoning
   timing: speech-final +0 ms
-  cancelled/discarded: noise/filler ignored
-final: success (50 ms) — ignored
+  cancelled/discarded: ignored (noise) — no actions
+final: ignored (noise) (50 ms) — ignored (noise)
 
 ======== 2026-12-29T10:01:05
 transcript: uh hmm
 goal/intent: uh hmm
 provider+model: xai / grok-4.20-non-reasoning
   timing: speech-final +0 ms
-  cancelled/discarded: noise/filler ignored
-final: success (40 ms) — ignored
+  cancelled/discarded: ignored (noise) — no actions
+final: ignored (noise) (40 ms) — ignored (noise)
 
 ======== 2026-12-29T10:01:10
 transcript: uh hmm
 goal/intent: uh hmm
 provider+model: xai / grok-4.20-non-reasoning
   timing: speech-final +0 ms
-  cancelled/discarded: noise/filler ignored
-final: success (45 ms) — ignored
+  cancelled/discarded: ignored (noise) — no actions
+final: ignored (noise) (45 ms) — ignored (noise)
 
 ======== 2026-12-29T10:02:00
 transcript: stop

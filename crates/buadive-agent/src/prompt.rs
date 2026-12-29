@@ -324,7 +324,8 @@ const SYSTEM_ON_MAC: &[(&str, &str)] = &[
 ];
 
 const MAC_RULES: &str = r#"
-- MACOS RULES: Use Mac shortcuts (cmd+c, cmd+v, cmd+tab, cmd+w, cmd+q, cmd+space). `ctrl` and `option` are separate keys. `menu` nodes at the end of the DOM are the app's menu bar: click one to open it, then click the item. There is no MS Paint, so draw in Excalidraw unless the user names another app. Minimized windows are not listed: `open_app` brings them back. Blender keeps the ctrl and alt shortcuts described above (alt is the option key)."#;
+- MACOS RULES: Use Mac shortcuts (cmd+c, cmd+v, cmd+tab, cmd+w, cmd+q, cmd+space). `ctrl` and `option` are separate keys. `menu` nodes at the end of the DOM are the app's menu bar: click one to open it, then click the item. There is no MS Paint, so draw in Excalidraw unless the user names another app. Minimized windows are not listed: `open_app` brings them back. Blender keeps the ctrl and alt shortcuts described above (alt is the option key).
+- NEVER open System Settings, System Preferences, or `x-apple.systempreferences…` / Privacy_Accessibility / Privacy_ScreenCapture URLs unless the user explicitly asked to open Settings/Preferences. Accessibility is already granted when you can see the UIA DOM — do not "fix permissions" by opening Privacy panes. On tool errors, retry the original goal or report the blocker; never open Settings as recovery."#;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
