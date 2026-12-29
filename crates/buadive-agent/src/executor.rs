@@ -2776,12 +2776,19 @@ fn channel_loading(snap: &UiSnapshot) -> bool {
 }
 
 fn is_reuse_window_app(app_low: &str) -> bool {
+    // Exact or contained token so "google chrome" / "mozilla firefox" reuse an open window
+    // instead of shelling `open -a` again (which can spawn another Chrome window).
     [
         "blender", "spotify", "discord", "slack", "obsidian", "notion", "figma", "dia", "chrome",
-        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs",
+        "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs", "safari",
     ]
     .iter()
-    .any(|k| app_low == *k)
+    .any(|k| {
+        app_low == *k
+            || app_low
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == *k)
+    })
 }
 
 fn is_slow_launch_app(app_low: &str) -> bool {
@@ -4146,6 +4153,16 @@ mod tests {
         assert_eq!(action_caption("type_text", &args), "Typing");
         assert_eq!(action_caption("clipboard_write", &args), "Pasting");
         assert_eq!(action_caption("scroll", &args), "Scrolling down");
+    }
+
+    #[test]
+    fn reuse_window_matches_google_chrome_and_safari() {
+        assert!(is_reuse_window_app("chrome"));
+        assert!(is_reuse_window_app("google chrome"));
+        assert!(is_reuse_window_app("mozilla firefox"));
+        assert!(is_reuse_window_app("safari"));
+        assert!(!is_reuse_window_app("calculator"));
+        assert!(!is_reuse_window_app("chromatography"));
     }
 
     use super::*;

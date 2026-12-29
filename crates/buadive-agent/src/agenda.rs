@@ -34,7 +34,10 @@ pub(crate) fn is_ephemeral_paused_goal(goal: &str) -> bool {
     {
         return true;
     }
-    [
+    // Multi-word complaint markers may match as substrings; single-token greetings
+    // ("hi"/"hey"/"hello") MUST use word boundaries — otherwise "close this tab"
+    // matches "hi" inside "this" and gets dropped as ephemeral on Interrupt.
+    let complaint = [
         "bro ",
         "bro,",
         "no bro",
@@ -42,12 +45,20 @@ pub(crate) fn is_ephemeral_paused_goal(goal: &str) -> bool {
         "i told you",
         "don't click",
         "not click",
-        "hello",
-        "hi",
-        "hey",
     ]
     .iter()
-    .any(|p| low == p.trim() || low.starts_with(p) || low.contains(p))
+    .any(|p| low == p.trim() || low.starts_with(p) || low.contains(p));
+    if complaint {
+        return true;
+    }
+    words.iter().any(|w| matches!(*w, "hi" | "hey" | "hello"))
+        && !words.iter().any(|w| {
+            matches!(
+                *w,
+                "open" | "launch" | "draw" | "search" | "find" | "play" | "close" | "copy" | "paste"
+                    | "click" | "type" | "scroll" | "switch" | "go"
+            )
+        })
 }
 
 /// True when a replacement command explicitly pivots away from the prior workflow
@@ -1184,6 +1195,20 @@ mod tests {
                 "expected Replace for: {cmd}"
             );
         }
+    }
+
+    #[test]
+    fn close_this_tab_is_not_ephemeral_because_of_hi_substring() {
+        assert!(
+            !is_ephemeral_paused_goal("Can you close this tab?"),
+            "\"this\" must not match greeting \"hi\""
+        );
+        assert!(!is_ephemeral_paused_goal("close this tab"));
+        assert!(!is_ephemeral_paused_goal("open Google Chrome"));
+        assert!(is_ephemeral_paused_goal("hi"));
+        assert!(is_ephemeral_paused_goal("hey"));
+        assert!(is_ephemeral_paused_goal("hello"));
+        assert!(is_ephemeral_paused_goal("Bro, it's literally there."));
     }
 
     #[test]
